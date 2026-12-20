@@ -156,8 +156,12 @@ export async function extractTarGz(
       }
       const entryChunks: Buffer[] = [];
       let entrySize = 0;
-      stream.on('data', (chunk: Buffer) => {
+      stream.on('data', (chunk) => {
         if (settled) return;
+        if (!Buffer.isBuffer(chunk)) {
+          fail(new Error('Expected a Buffer from tar.gz entry'));
+          return;
+        }
         entrySize += chunk.length;
         if (limits.maxFileUncompressedSize > 0 && entrySize > limits.maxFileUncompressedSize) {
           fail(new Error('tar.gz entry exceeds max_file_uncompressed_size'));
