@@ -41,6 +41,39 @@ const client = new KSeFClient({
 | `presignedUrlHosts` | `string[]` | — | Additional allowed hosts for presigned URLs |
 | `authManager` | `AuthManager` | `DefaultAuthManager` | Custom auth/token manager |
 | `errorFormat` | `'problem-details' \| 'legacy'` | `'problem-details'` | Request format for server error bodies. `'legacy'` suppresses the `X-Error-Format` header for older servers/proxies (KSeF API v2.4.0+) |
+| `onDeprecation` | `(notice: DeprecationNotice) => void` | — | Opt-in callback for `Deprecation` and `Sunset` response headers (KSeF API 2.10.0). See below |
+
+### Deprecation notices
+
+KSeF API 2.10.0 marks operations it will switch off with two response headers, on success and on `400`, `410` and `429`:
+
+- `Deprecation: @<unix-seconds>` — when the operation was deprecated (RFC 9745)
+- `Sunset: <HTTP-date>` — when it will answer `410 Gone` instead (RFC 8594)
+
+Pass `onDeprecation` to read them at runtime. The callback receives the HTTP method, the route path (for example `tokens`), the parsed dates when the header values parse, and the raw header strings when they do not. It runs before an error is thrown, so a `410` still reaches your `catch` after the notice. A callback that throws is logged and ignored. It does not change the result of the request.
+
+The library does not de-duplicate notices. The same operation can fire the callback on every call, and a retried `429` fires it once per response. Aggregate in the application if you want one log line per operation.
+
+With no callback, the client logs the notice at debug level. Login still polls the deprecated authentication-status operation, so a warn-level log would fire on every sign-in.
+
+```ts
+import { KSeFClient, type DeprecationNotice } from 'ksef-client-ts';
+
+const reported = new Set<string>();
+
+const client = new KSeFClient({
+  environment: 'TEST',
+  onDeprecation(notice: DeprecationNotice) {
+    const key = `${notice.method} ${notice.path}`;
+    if (reported.has(key)) return;
+    reported.add(key);
+    const sunset = notice.sunset?.toISOString() ?? notice.rawSunset ?? 'unknown';
+    console.warn(`${key} is deprecated and switches off at ${sunset}`);
+  },
+});
+```
+
+See [HTTP Resilience — Deprecation notices](./http-resilience.md#deprecation-notices) for the header rules, and [Error Handling — 410 after sunset](./error-handling.md#410-after-sunset) for the `410 Gone` that follows the sunset date.
 
 ---
 
@@ -56,13 +89,17 @@ Failed requests are automatically retried with exponential backoff. The retry po
 
 POST requests are retried on a `429` response, because the server rejected them without acting on them. They are not retried on `5xx`, because the server may already have processed a request that ends in `500`, `502`, `503` or `504`. After a thrown network error or timeout they are retried only when the connection was never established (`ECONNREFUSED`, `UND_ERR_CONNECT_TIMEOUT`). After `ECONNRESET`, `ETIMEDOUT` or `AbortError` the server may already have processed the request, so a retry could repeat its effect (open a second session, generate a second token, or get a duplicate-invoice error for an invoice that was accepted). Those errors are thrown to the caller instead. GET, PUT and DELETE are retried on every listed network error.
 
+The exception is a POST that only reads data and uses POST because it carries a filter body: invoice metadata queries, permission and certificate queries, collective-identifier queries, the auth challenge and access-token refresh. These are marked with `RestRequest.retrySafe()` and are retried like a GET.
+
 ### Backoff formula
 
 ```
 delay = min(baseDelayMs × 2^attempt + random(0, baseDelayMs), maxDelayMs)
 ```
 
-For 429 responses with a `Retry-After` header, the server-specified delay is used instead of the calculated backoff. `Retry-After` is parsed as seconds (integer) or HTTP-date.
+For 429 and 503 responses with a `Retry-After` header, the server-specified delay is used instead of the calculated backoff (`maxDelayMs` does not cap it). `Retry-After` is parsed as seconds or HTTP-date; a negative value or a date in the past means retry at once, and a malformed value falls back to backoff.
+
+If the server asks for a longer wait than `maxRetryAfterMs` (default 120 s), the client does not sleep and stops retrying: a 429 is thrown at once as `KSeFRateLimitError` with the server's value in `retryAfterSeconds`, so you can schedule the retry yourself; a 503 is thrown as `KSeFApiError`.
 
 ### Configuration
 
@@ -73,6 +110,7 @@ For 429 responses with a `Retry-After` header, the server-specified delay is use
 | `maxDelayMs` | `number` | `30000` | Maximum delay cap in milliseconds |
 | `retryableStatusCodes` | `number[]` | `[429, 500, 502, 503, 504]` | HTTP status codes to retry |
 | `retryNetworkErrors` | `boolean` | `true` | Retry on network errors |
+| `maxRetryAfterMs` | `number` | `120000` | Longest `Retry-After` the client waits out; a longer one fails at once. Capped at 2147483647 (~24.8 days, the timer limit), so `Infinity` means "wait up to that" |
 
 ### Examples
 

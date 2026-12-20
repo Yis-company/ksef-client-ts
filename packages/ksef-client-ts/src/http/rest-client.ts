@@ -7,6 +7,7 @@ import { KSeFGoneError } from '../errors/ksef-gone-error.js';
 import { KSeFBadRequestError } from '../errors/ksef-bad-request-error.js';
 import { KSeFBatchTimeoutError } from '../errors/ksef-batch-timeout-error.js';
 import { KSeFUnknownPublicKeyError } from '../errors/ksef-unknown-public-key-error.js';
+import { KSeFSessionUnavailableError } from '../errors/ksef-session-unavailable-error.js';
 import { KSeFErrorCode, hasErrorCode } from '../errors/error-codes.js';
 import type {
   ApiErrorResponse,
@@ -17,7 +18,7 @@ import type {
   GoneProblemDetails,
   BadRequestProblemDetails,
 } from '../errors/types.js';
-import type { ResolvedOptions } from '../config/options.js';
+import type { DeprecationNotice, ResolvedOptions } from '../config/options.js';
 import { RouteBuilder } from './route-builder.js';
 import { type RestRequest } from './rest-request.js';
 import type { RestResponse } from './rest-response.js';
@@ -26,7 +27,8 @@ import {
   type RetryPolicy,
   defaultRetryPolicy,
   calculateBackoff,
-  parseRetryAfter,
+  getRetryAfterMs,
+  exceedsMaxRetryAfter,
   isRetryableError,
   isRetryableStatus,
   sleep,
@@ -49,6 +51,12 @@ export interface RestClientConfig {
    * When omitted, warnings are logged at warn level.
    */
   onSystemWarning?: (warning: string) => void;
+  /**
+   * Invoked when a response carries a `Deprecation` or `Sunset` header.
+   * Advisory only — a throwing callback does not change the request result.
+   * When omitted, the notice is logged at debug level.
+   */
+  onDeprecation?: (notice: DeprecationNotice) => void;
 }
 
 export class RestClient {
@@ -61,6 +69,7 @@ export class RestClient {
   private readonly authManager?: AuthManager;
   private readonly presignedUrlPolicy?: PresignedUrlPolicy;
   private readonly onSystemWarning?: (warning: string) => void;
+  private readonly onDeprecation?: (notice: DeprecationNotice) => void;
 
   constructor(options: ResolvedOptions, config?: RestClientConfig) {
     this.options = options;
@@ -72,6 +81,7 @@ export class RestClient {
     this.authManager = config?.authManager;
     this.presignedUrlPolicy = config?.presignedUrlPolicy;
     this.onSystemWarning = config?.onSystemWarning;
+    this.onDeprecation = config?.onDeprecation;
   }
 
   async execute<T>(request: RestRequest): Promise<RestResponse<T>> {
@@ -111,6 +121,49 @@ export class RestClient {
     } else {
       consola.warn(`KSeF system warning: ${warning}`);
     }
+  }
+
+  /**
+   * Surface `Deprecation` / `Sunset` before the caller turns the response into
+   * a result or an error. Runs for every response that carries either header.
+   */
+  private handleDeprecation(request: RestRequest, response: Response): void {
+    const deprecation = response.headers.get('deprecation');
+    const sunsetHeader = response.headers.get('sunset');
+    if (deprecation === null && sunsetHeader === null) return;
+
+    const notice: DeprecationNotice = {
+      method: request.method,
+      path: request.path,
+    };
+    if (deprecation !== null) {
+      notice.rawDeprecation = deprecation;
+      const deprecatedSince = parseDeprecationTimestamp(deprecation);
+      if (deprecatedSince) notice.deprecatedSince = deprecatedSince;
+    }
+    if (sunsetHeader !== null) {
+      notice.rawSunset = sunsetHeader;
+      const sunset = parseSunsetDate(sunsetHeader);
+      if (sunset) notice.sunset = sunset;
+    }
+
+    if (this.onDeprecation) {
+      const warn = (error: unknown) =>
+        consola.warn('onDeprecation callback threw an exception (ignored):', error);
+      try {
+        const result: unknown = this.onDeprecation(notice);
+        if (result instanceof Promise) result.catch(warn);
+      } catch (error) {
+        warn(error);
+      }
+      return;
+    }
+
+    consola.debug(
+      `KSeF deprecation notice: ${notice.method} ${notice.path}` +
+        ` Deprecation=${notice.rawDeprecation ?? ''}` +
+        ` Sunset=${notice.rawSunset ?? ''}`,
+    );
   }
 
   private async sendRequest(request: RestRequest): Promise<Response> {
@@ -159,6 +212,8 @@ export class RestClient {
     //   locally so subsequent `ensureClosed` calls in the same retry loop do
     //   not deadlock on our own in-flight probe.
     let lastError: unknown;
+    // A retry-safe POST is retried like an idempotent request (no method).
+    const retryMethod = request.isRetrySafe() ? undefined : request.method;
     for (let attempt = 0; attempt <= this.retryPolicy.maxRetries; attempt++) {
       if (this.circuitBreakerPolicy) {
         const claimed = this.circuitBreakerPolicy.ensureClosed(request.path, ownsProbeSlot);
@@ -167,6 +222,7 @@ export class RestClient {
 
       try {
         let response = await this.doRequest(request, url);
+        this.handleDeprecation(request, response);
 
         // Auth refresh on 401 — one-shot, first attempt only. The refreshed
         // response then falls through into the normal outcome-recording flow
@@ -177,14 +233,26 @@ export class RestClient {
           if (newToken) {
             consola.debug('Auth token refreshed, retrying request');
             response = await this.doRequest(request, url, newToken);
+            this.handleDeprecation(request, response);
           }
         }
 
         // Retryable status + budget left → defer outcome to a later iteration.
-        // Non-idempotent requests are retried on 429 only (see isRetryableStatus).
-        if (isRetryableStatus(response.status, this.retryPolicy, request.method) && attempt < this.retryPolicy.maxRetries) {
+        // Non-idempotent requests are retried on 429 only (see isRetryableStatus),
+        // unless marked retry-safe.
+        if (isRetryableStatus(response.status, this.retryPolicy, retryMethod) && attempt < this.retryPolicy.maxRetries) {
           const is429 = response.status === 429;
-          const retryAfterMs = is429 ? parseRetryAfter(response.headers.get('Retry-After')) : null;
+          const retryAfterMs = getRetryAfterMs(response);
+
+          // The server asks for a longer wait than the policy allows: do not
+          // park the caller. The response becomes final, so a 429 surfaces as
+          // KSeFRateLimitError with the server's Retry-After for rescheduling.
+          if (retryAfterMs !== null && exceedsMaxRetryAfter(retryAfterMs, this.retryPolicy)) {
+            consola.debug(`Retryable ${response.status}, Retry-After ${Math.round(retryAfterMs)}ms exceeds the limit, not retrying`);
+            this.recordCircuitOutcome(request.path, response.status);
+            return response;
+          }
+
           const delayMs = retryAfterMs ?? calculateBackoff(attempt, this.retryPolicy);
 
           consola.debug(`Retryable ${response.status}, attempt ${attempt + 1}/${this.retryPolicy.maxRetries}, waiting ${Math.round(delayMs)}ms`);
@@ -219,7 +287,7 @@ export class RestClient {
 
         // A non-idempotent request is only retried when it provably never
         // reached the server (see isRetryableError).
-        if (isRetryableError(error, this.retryPolicy, request.method) && attempt < this.retryPolicy.maxRetries) {
+        if (isRetryableError(error, this.retryPolicy, retryMethod) && attempt < this.retryPolicy.maxRetries) {
           const delayMs = calculateBackoff(attempt, this.retryPolicy);
           consola.debug(`Network error, attempt ${attempt + 1}/${this.retryPolicy.maxRetries}, waiting ${Math.round(delayMs)}ms`);
           await sleep(delayMs);
@@ -336,12 +404,19 @@ export class RestClient {
     if (response.status === 400) {
       const problem = tryParseProblem(isBadRequestProblem);
       if (problem) {
+        // 21184 wins over 21470: a key-rotation retry would land in the same unavailable session.
+        if (problem.errors?.some((e) => e.code === KSeFErrorCode.SessionTemporarilyUnavailable)) {
+          throw KSeFSessionUnavailableError.fromProblem(problem);
+        }
         if (problem.errors?.some((e) => e.code === KSeFErrorCode.UnknownPublicKeyId)) {
           throw KSeFUnknownPublicKeyError.fromProblem(problem);
         }
         throw new KSeFBadRequestError(problem);
       }
       const legacy = parseJson<ApiErrorResponse>();
+      if (hasErrorCode(legacy, KSeFErrorCode.SessionTemporarilyUnavailable)) {
+        throw KSeFSessionUnavailableError.fromLegacy(legacy);
+      }
       if (hasErrorCode(legacy, KSeFErrorCode.UnknownPublicKeyId)) {
         throw KSeFUnknownPublicKeyError.fromLegacy(legacy);
       }
@@ -398,6 +473,22 @@ export class RestClient {
   }
 }
 
+/** `Deprecation: @<unix-seconds>` (RFC 9745). Anything else stays raw. */
+function parseDeprecationTimestamp(raw: string): Date | undefined {
+  const match = /^@(-?\d+)$/.exec(raw.trim());
+  if (!match) return undefined;
+  const seconds = Number(match[1]);
+  if (!Number.isSafeInteger(seconds)) return undefined;
+  const date = new Date(seconds * 1000);
+  return Number.isNaN(date.getTime()) ? undefined : date;
+}
+
+/** `Sunset` as an HTTP-date (RFC 8594). A value the runtime cannot parse stays raw. */
+function parseSunsetDate(raw: string): Date | undefined {
+  const date = new Date(raw.trim());
+  return Number.isNaN(date.getTime()) ? undefined : date;
+}
+
 function isBadRequestProblem(value: unknown): value is BadRequestProblemDetails {
   if (typeof value !== 'object' || value === null) return false;
   const v = value as Record<string, unknown>;
@@ -409,7 +500,8 @@ function isBadRequestProblem(value: unknown): value is BadRequestProblemDetails 
       if (typeof item !== 'object' || item === null) return false;
       const detail = item as Record<string, unknown>;
       if (typeof detail.code !== 'number') return false;
-      if (typeof detail.description !== 'string') return false;
+      // KSeF sends some entries with only a `code`; a missing description must not drop the whole problem.
+      if (detail.description !== undefined && typeof detail.description !== 'string') return false;
     }
   }
   return true;

@@ -2,6 +2,8 @@
 
 Complete API reference for the `ksef-client-ts` library — a TypeScript client for the Polish National e-Invoice System (KSeF) API v2.
 
+For migration dates and environment availability, see the [deprecated operation timeline](./authentication.md#deprecated-operation-timeline).
+
 ---
 
 ## Table of Contents
@@ -115,7 +117,13 @@ Authenticate using an encrypted KSeF token.
 getAuthStatus(referenceNumber: string, authToken: string): Promise<AuthenticationOperationStatusResponse>
 ```
 
-Poll the authorization status by reference number.
+Poll the authorization status by reference number. Deprecated: this operation is switched off on 2027-06-15; use `getAuthStatusRev2()`.
+
+```ts
+getAuthStatusRev2(referenceNumber: string, authToken: string): Promise<AuthenticationOperationStatusResponseRev2>
+```
+
+Poll the revision 2 authorization status. The response exposes the dictionary-based `authenticationMethodInfo` and omits the legacy `authenticationMethod` field.
 
 ```ts
 getAccessToken(authToken: string): Promise<AuthenticationTokensResponse>
@@ -139,7 +147,13 @@ Accessed via `client.activeSessions`.
 getActiveSessions(pageSize?: number, continuationToken?: string): Promise<AuthenticationListResponse>
 ```
 
-List all active sessions for the current subject.
+List all active sessions for the current subject. Deprecated: this operation is switched off on 2027-06-15; use `getActiveSessionsRev2()`.
+
+```ts
+getActiveSessionsRev2(pageSize?: number, continuationToken?: string): Promise<AuthenticationListResponseRev2>
+```
+
+List active sessions using the revision 2 response model. Pass the response's `continuationToken` to retrieve the next page.
 
 ```ts
 revokeCurrentSession(): Promise<void>
@@ -160,10 +174,10 @@ Revoke a specific session by its reference number.
 Accessed via `client.onlineSession`.
 
 ```ts
-openSession(request: OpenOnlineSessionRequest, upoVersion?: string): Promise<OpenOnlineSessionResponse>
+openSession(request: OpenOnlineSessionRequest, features?: string | readonly string[]): Promise<OpenOnlineSessionResponse>
 ```
 
-Open a new online (interactive) session.
+Open a new online (interactive) session. `features` sets the `X-KSeF-Feature` header (see [KSeF Feature Constants](#ksef-feature-constants)).
 
 ```ts
 sendInvoice(sessionRef: string, request: SendInvoiceRequest): Promise<SendInvoiceResponse>
@@ -184,10 +198,10 @@ Close an online session.
 Accessed via `client.batchSession`.
 
 ```ts
-openSession(request: OpenBatchSessionRequest, upoVersion?: string): Promise<OpenBatchSessionResponse>
+openSession(request: OpenBatchSessionRequest, features?: string | readonly string[]): Promise<OpenBatchSessionResponse>
 ```
 
-Open a new batch session and receive part upload URLs.
+Open a new batch session and receive part upload URLs. `features` sets the `X-KSeF-Feature` header (see [KSeF Feature Constants](#ksef-feature-constants)).
 
 ```ts
 sendParts(openResponse: OpenBatchSessionResponse, parts: BatchPartSendingInfo[]): Promise<void>
@@ -333,7 +347,7 @@ Grant permissions to an EU entity.
 grantEuEntityRepresentativePermissions(request: GrantPermissionsEuEntityRepresentativeRequest): Promise<OperationResponse>
 ```
 
-Grant permissions to an EU entity representative.
+Grant permissions to an EU entity representative. `permissions` accepts `InvoiceRead`, `InvoiceWrite`, and `CollectiveIdentifierManage` (KSeF API v2.10.0).
 
 ### Revoke Methods
 
@@ -358,10 +372,12 @@ queryPersonalGrants(
   options?: QueryPersonalGrantsRequest,
   pageOffset?: number,
   pageSize?: number,
-): Promise<PagedPermissionsResponse<PersonalPermission>>
+): Promise<QueryPersonalPermissionsResponse>
 ```
 
 Query the caller's own permissions. Supports `contextIdentifier` filtering.
+
+`QueryPersonalPermissionsResponse` extends `PagedPermissionsResponse<PersonalPermission>` with `ownerPermissions?: OwnerPermissionScope[] | null` (KSeF API v2.9.0). When the caller is the owner of the context, `permissions` is empty and the owner's rights are listed in `ownerPermissions` instead. A session opened with a KSeF token gets `ownerPermissions: []`, since a token carries no owner rights. Servers older than 2.9.0 omit the field or send `null`, so treat a missing value as an empty list.
 
 ```ts
 queryPersonsGrants(options: QueryPersonsGrantsRequest, pageOffset?: number, pageSize?: number): Promise<PagedPermissionsResponse<PersonPermission>>
@@ -403,7 +419,7 @@ Query authorization-level grants.
 queryEuEntitiesGrants(options?: QueryEuEntitiesGrantsRequest): Promise<PagedPermissionsResponse<EuEntityPermission>>
 ```
 
-Query permissions granted to EU entities.
+Query permissions granted to EU entities. `permissionTypes` accepts `VatUeManage`, `InvoiceWrite`, `InvoiceRead`, `Introspection`, and `CollectiveIdentifierManage` (KSeF API v2.10.0).
 
 ### Status Methods
 
@@ -426,28 +442,56 @@ Check whether attachment permissions are enabled for the current context.
 Accessed via `client.tokens`.
 
 ```ts
-generateToken(request: KsefTokenRequest): Promise<KsefTokenResponse>
+generateTokenRev2(request: GenerateTokenRequestRev2): Promise<GenerateTokenResponseRev2>
 ```
 
-Generate a new KSeF authentication token.
+Generate a KSeF token with an optional validity period (KSeF API v2.10.0). `validFrom` defaults to now and may be at most 60 days ahead; `validTo` defaults to 90 days after `validFrom` and may be at most 365 days after it. The server enforces these limits and answers `21405` when they are broken. A token generated in a session that was itself opened with a KSeF token starts in `AwaitingApproval` and cannot be used until `approveToken` is called. Approval does not override the validity period: wait until the token is `Active` before you log in with it.
 
 ```ts
-queryTokens(options?: QueryKsefTokensOptions): Promise<QueryKsefTokensResponse>
+queryTokensRev2(options?: QueryTokensRev2Options): Promise<QueryTokensResponseRev2>
 ```
 
-List all tokens for the current subject.
+List tokens with rev2 statuses (KSeF API v2.10.0). Filters: `status` (repeatable), `description`, `authorIdentifier`, `authorIdentifierType`, `validFrom`, `validTo`, `pageSize` (10–100), and `continuationToken` for the next page.
 
 ```ts
-getToken(ref: string): Promise<AuthenticationKsefToken>
+getTokenRev2(ref: string): Promise<TokenStatusResponseRev2>
 ```
 
-Get a specific token by reference.
+Get one token with its validity dates and, for a `Failed` token, the `failure` reason (KSeF API v2.10.0).
+
+```ts
+approveToken(ref: string): Promise<void>
+```
+
+Approve a token in `AwaitingApproval` (KSeF API v2.10.0). It becomes `Active`, or `NotYetActive` when its validity has not started. The session must be authenticated with XAdES or the National Node; a session opened with a KSeF token gets `26005`, and a token in any other status gets `26004`. The approval window is 24 hours. The approver must hold `Owner` or `CredentialsManage` in the context, or be the token's author (`authorIdentifier`) holding every permission the token requests.
 
 ```ts
 revokeToken(ref: string): Promise<void>
 ```
 
-Revoke a token by reference.
+Revoke a token by reference. Revoking a token that is already revoked succeeds again on KSeF TEST (API v2.10.0); an unknown reference answers 400 with `21409`.
+
+### Deprecated token operations
+
+KSeF switches these operations off on 2027-09-30. They stay the only option on environments that do not serve KSeF API 2.10.0 yet (DEMO and PROD, as of this release).
+
+```ts
+generateToken(request: KsefTokenRequest): Promise<KsefTokenResponse>
+```
+
+Generate a new KSeF authentication token. Replaced by `generateTokenRev2`.
+
+```ts
+queryTokens(options?: QueryKsefTokensOptions): Promise<QueryKsefTokensResponse>
+```
+
+List all tokens for the current subject. Replaced by `queryTokensRev2`.
+
+```ts
+getToken(ref: string): Promise<AuthenticationKsefToken>
+```
+
+Get a specific token by reference. Replaced by `getTokenRev2`.
 
 ---
 
@@ -522,10 +566,10 @@ Get system status messages.
 Accessed via `client.limits`.
 
 ```ts
-getContextLimits(): Promise<SessionLimitsInCurrentContextResponse>
+getContextLimits(): Promise<EffectiveContextLimits>
 ```
 
-Get session limits for the current context.
+Get session limits for the current context: online/batch invoice size and count, collective-identifier invoice count, and (on KSeF API v2.10.0) `tokens.maxTokens`. The `tokens` block is typed optional because DEMO and PROD on 2.9.0 omit it; TEST sends it.
 
 ```ts
 getSubjectLimits(): Promise<CertificatesLimitInCurrentSubjectResponse>
@@ -537,7 +581,7 @@ Get certificate limits for the current subject.
 getRateLimits(): Promise<EffectiveApiRateLimits>
 ```
 
-Get the effective API rate limits.
+Get the effective API rate limits, per group and time window. A window equal to `RATE_LIMIT_UNLIMITED` (`-1`) has no limit — check for it before treating a value as a request count. The `global` group is the per-IP limit, announced in KSeF API v2.8.0 as not yet enforced; on v2.9.0 TEST reported a finite `perSecond` (75), while the v2.10.0 spec example shows `-1`, so do not hard-code either: read the returned value and treat its windows like any other group's.
 
 ---
 
@@ -663,7 +707,7 @@ Restore default session limits.
 changeCertificatesLimit(request: SetSubjectLimitsRequest): Promise<void>
 ```
 
-Override subject limits (enrollment/certificate) for the current subject.
+Override subject limits (enrollment/certificate) for the current subject. When `enrollment` or `certificate` is present, `maxEnrollments` / `maxCertificates` is required (KSeF API v2.10.0).
 
 ```ts
 restoreDefaultCertificatesLimit(): Promise<void>
@@ -678,6 +722,12 @@ updateCertificate(serialNumber: string, request: TestDataUpdateCertificateReques
 ```
 
 Update an existing KSeF certificate expiry for the authenticated subject. TEST environment only; `validTo` must not be later than the current expiry.
+
+```ts
+expireTokenApproval(referenceNumber: string): Promise<void>
+```
+
+End the approval window of a token in `AwaitingApproval` at once, moving it to `ApprovalExpired` (KSeF API v2.10.0). TEST environment only.
 
 ### Rate Limits
 
@@ -1128,8 +1178,8 @@ Extends `KSeFApiError`. Thrown on HTTP 400 responses when the body matches `BadR
 ```ts
 interface BadRequestErrorDetail {
   code: number;
-  description: string;
-  details: string[];
+  description?: string;     // absent when KSeF reports only the code
+  details?: string[] | null;
 }
 ```
 
@@ -1207,9 +1257,11 @@ Extends `KSeFError`. Thrown when an authentication operation fails or times out.
 | ------------------- | --------- | ------------------------------------ |
 | `referenceNumber`   | `string?` | Auth operation reference number      |
 | `statusDescription` | `string?` | Status description from the API      |
+| `statusCode`        | `number?` | Numeric authentication status code   |
+| `details`           | `string[]?` | Status details from the API         |
 
 ```ts
-constructor(message: string, referenceNumber?: string, statusDescription?: string)
+constructor(message: string, referenceNumber?: string, statusDescription?: string, statusCode?: number, details?: string[])
 ```
 
 ### KSeFSessionExpiredError
@@ -1253,13 +1305,21 @@ Error
         │     ├── KSeFForbiddenError    // HTTP 403 (RFC 7807)
         │     ├── KSeFGoneError         // HTTP 410 (RFC 7807, retention expired)
         │     ├── KSeFRateLimitError    // HTTP 429 (RFC 7807)
-        │     └── KSeFBatchTimeoutError // KSeF exception code 21208
+        │     ├── KSeFBatchTimeoutError // KSeF exception code 21208
+        │     ├── KSeFUnknownPublicKeyError   // HTTP 400, KSeF code 21470
+        │     └── KSeFSessionUnavailableError // HTTP 400, KSeF code 21184 (open a new session)
         ├── KSeFAuthStatusError         // auth operation failed/timed out
         ├── KSeFSessionExpiredError     // stored session expired
-        └── KSeFValidationError         // client-side validation failed
+        ├── KSeFSessionFailedError      // online/batch session ended in a failed status
+        ├── KSeFInvoiceRejectedError    // waitForInvoice: KSeF rejected the invoice (e.g. 440 duplicate)
+        ├── KSeFCircuitOpenError        // opt-in circuit breaker is open
+        ├── KSeFValidationError         // client-side validation failed
+        ├── KSeFXsdValidationError      // XSD schema validation failed
+        ├── KSeFMetadataPaginationError // metadata paging cannot advance
+        └── KSeFPaginationError         // continuation-token paging repeats a token or hits maxPages
 ```
 
-All server-returned HTTP errors extend `KSeFApiError`, so a single `instanceof KSeFApiError` check covers every response-side failure. `RestClient.ensureSuccess` dispatches errors in order: 429 → 401 → 403 → 410 → 400 → (exceptionCode `21208` → `KSeFBatchTimeoutError`) → generic `KSeFApiError`.
+All server-returned HTTP errors extend `KSeFApiError`, so a single `instanceof KSeFApiError` check covers every response-side failure. `RestClient.ensureSuccess` dispatches errors in order: 400 (KSeF code `21184` → `KSeFSessionUnavailableError`, `21470` → `KSeFUnknownPublicKeyError`, otherwise `KSeFBadRequestError`) → 429 → 401 → 403 → 410 → (exceptionCode `21208` → `KSeFBatchTimeoutError`) → generic `KSeFApiError`.
 
 ### KSeFApiProblem
 
@@ -1466,7 +1526,8 @@ import { openOnlineSession, openSendAndClose } from 'ksef-client-ts';
 
 // Open a session and get a handle for sending invoices
 const handle = await openOnlineSession(client, { formCode, encryption });
-await handle.sendInvoice(invoiceRequest);
+const invoiceRef = await handle.sendInvoice(invoiceRequest);
+const { ksefNumber } = await handle.waitForInvoice(invoiceRef); // throws KSeFInvoiceRejectedError if rejected
 await handle.close();
 const upo = await handle.waitForUpo();
 
@@ -1519,7 +1580,7 @@ const result = await pollUntil(
 | Type | Description |
 |------|-------------|
 | `PollOptions` | `intervalMs`, `maxAttempts`, `onProgress` callback |
-| `OnlineSessionHandle` | Session ref + `sendInvoice()`, `close()`, `waitForUpo()` methods |
+| `OnlineSessionHandle` | Session ref + `sendInvoice()`, `waitForInvoice()`, `close()`, `waitForUpo()` methods |
 | `UpoInfo` | Pages with reference numbers, download URLs, invoice counts |
 | `BatchUploadResult` | Session reference + UPO info |
 | `ExportResult` | Export parts array (ordinal, URL, size, hash, expiration) |
@@ -1530,10 +1591,10 @@ const result = await pollUntil(
 
 ## KSeF Feature Constants
 
-Constants for the `X-KSeF-Feature` header, used to negotiate UPO format version and XAdES compliance.
+Constants for the `X-KSeF-Feature` header, used to switch on optional KSeF behaviour: the UPO format version, invoice identifier validation and XAdES compliance.
 
 ```ts
-import { KSEF_FEATURE_HEADER, UpoVersion, ENFORCE_XADES_COMPLIANCE } from 'ksef-client-ts';
+import { KSEF_FEATURE_HEADER, KSeFFeature, UpoVersion, ENFORCE_XADES_COMPLIANCE } from 'ksef-client-ts';
 ```
 
 | Constant | Value | Description |
@@ -1541,6 +1602,17 @@ import { KSEF_FEATURE_HEADER, UpoVersion, ENFORCE_XADES_COMPLIANCE } from 'ksef-
 | `KSEF_FEATURE_HEADER` | `'X-KSeF-Feature'` | HTTP header name for feature negotiation |
 | `UpoVersion.V4_2` | `'upo-v4-2'` | UPO format v4-2 (default before 2026-01-05) |
 | `UpoVersion.V4_3` | `'upo-v4-3'` | UPO format v4-3 (adds InvoicingMode field) |
+| `KSeFFeature.SubjectIdentifierValidation` | `'subject-identifier-validation'` | Validate the NIP numbers and internal identifiers of the parties on each invoice (TEST only, KSeF API v2.8.0) |
 | `ENFORCE_XADES_COMPLIANCE` | `'enforce-xades-compliance'` | Strict XAdES validation in auth requests |
 
-Session open methods (`onlineSession.openSession()`, `batchSession.openSession()`) and `auth.submitXadesAuthRequest()` accept an optional `upoVersion` parameter to set this header.
+Session open methods (`onlineSession.openSession()`, `batchSession.openSession()`) take the feature as their optional second argument, a single value or an array; the workflows (`openOnlineSession()`, `openSendAndClose()`, `uploadBatch()`, `uploadBatchStream()` and their `*Parsed` variants) take it as the `features` option. The older `upoVersion` option is deprecated; it still works and counts as one of the features. `auth.submitXadesAuthRequest()` sends `ENFORCE_XADES_COMPLIANCE` when its `enforceXadesCompliance` argument is `true`.
+
+KSeF applies **only one feature per session**: a comma-separated list, or the header repeated, is accepted but none of the listed features takes effect. The client therefore throws `KSeFValidationError` before opening the session when it is given more than one distinct value. Strings are split on commas and trimmed first, so `'upo-v4-3, subject-identifier-validation'` counts as two values, while repeats and empty entries are dropped (`'a,a'` and `'a, '` both send `a`).
+
+```ts
+const handle = await openOnlineSession(client, {
+  features: KSeFFeature.SubjectIdentifierValidation,
+});
+// An invoice with an invalid buyer NIP now ends with status 450
+// ("Błąd weryfikacji semantyki dokumentu faktury") instead of being accepted.
+```

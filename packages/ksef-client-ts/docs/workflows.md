@@ -33,6 +33,7 @@ All source files are in `src/workflows/`:
 | `hwm-coordinator.ts` | Continuation point logic for incremental export |
 | `hwm-storage.ts` | `HwmStore` interface + `InMemoryHwmStore` / `FileHwmStore` |
 | `offline-invoice-workflow.ts` | Offline invoice lifecycle: generate, submit, technical correction |
+| `collective-identifier-paging.ts` | Continuation-token walks over collective identifiers and their invoices — see [Collective Identifiers](/collective-identifiers#paging-through-every-result) |
 | `index.ts` | Barrel re-exports for all workflows, types, and HWM utilities |
 
 Supporting files outside `src/workflows/`:
@@ -81,7 +82,11 @@ const result = await pollUntil(
   { ...options.pollOptions, description: `UPO for session ${sessionRef}` },
 );
 if (result.status.code !== 200) {
-  throw new Error(`Session failed: ${result.status.code} — ${result.status.description}`);
+  throw new KSeFSessionFailedError(
+    `Session failed: ${result.status.code} — ${result.status.description}`,
+    sessionRef,
+    result,
+  );
 }
 ```
 
@@ -192,19 +197,21 @@ For sending individual invoices interactively. Returns a session handle with met
 
 ```
 crypto.init() → getEncryptionData() → onlineSession.openSession()
-     → return OnlineSessionHandle { sendInvoice, close, waitForUpo, waitForUpoParsed }
+     → return OnlineSessionHandle { sendInvoice, waitForInvoice, close, waitForUpo, waitForUpoParsed }
 ```
 
 ```typescript
-import { openOnlineSession } from 'ksef-client-ts';
+import { openOnlineSession, KSeFFeature } from 'ksef-client-ts';
 
 const handle = await openOnlineSession(client, {
   formCode: { systemCode: 'FA', schemaVersion: '3', value: 'FA (3)' }, // optional, this is the default
-  upoVersion: 'upo-v4-3',  // optional
+  features: KSeFFeature.SubjectIdentifierValidation,  // optional, TEST only
 });
 
 console.log(`Session ${handle.sessionRef}, valid until ${handle.validUntil}`);
 ```
+
+`features` sets the `X-KSeF-Feature` header on the session-open request. With `KSeFFeature.SubjectIdentifierValidation` KSeF checks the NIP numbers and internal identifiers of the parties on each invoice and rejects an invoice with an invalid one (status 450). KSeF applies only one feature per session, so more than one distinct value throws `KSeFValidationError`. The older `upoVersion` option is deprecated; it still works and counts as one of the features.
 
 ### OnlineSessionHandle
 
@@ -215,6 +222,7 @@ interface OnlineSessionHandle {
   readonly sessionRef: string;
   readonly validUntil: string;
   sendInvoice(invoiceXml: string | Uint8Array): Promise<string>;   // returns invoice reference
+  waitForInvoice(invoiceReferenceNumber: string, options?: PollOptions): Promise<SessionInvoiceStatusResponse>;
   close(): Promise<void>;
   waitForUpo(options?: PollOptions): Promise<UpoInfo>;
   waitForUpoParsed(options?: PollOptions): Promise<ParsedUpoInfo>;
@@ -237,13 +245,36 @@ const ref1 = await handle.sendInvoice('<Invoice>...</Invoice>');
 const ref2 = await handle.sendInvoice(xmlBuffer);
 ```
 
+#### waitForInvoice
+
+Waits for the outcome of one sent invoice. Polls `sessionStatus.getSessionInvoice(sessionRef, invoiceRef)` until KSeF finishes processing it. Status 100 (accepted) and 150 (processing) keep polling; 200 resolves with the invoice status, which carries the assigned `ksefNumber`; any status of 400 or above throws `KSeFInvoiceRejectedError`. It works before or after `close()`, and on a resumed handle. The default poll cadence (2 s) stays well inside the 120 requests per minute KSeF allows for invoice status.
+
+```typescript
+import { KSeFInvoiceRejectedError } from 'ksef-client-ts';
+
+const invoiceRef = await handle.sendInvoice(invoiceXml);
+try {
+  const { ksefNumber } = await handle.waitForInvoice(invoiceRef);
+  console.log(`Accepted as ${ksefNumber}`);
+} catch (error) {
+  if (error instanceof KSeFInvoiceRejectedError && error.isDuplicate) {
+    // 440: already in KSeF, e.g. the response to an earlier send was lost.
+    console.log(`Already in KSeF as ${error.originalKsefNumber}`);
+  } else {
+    throw error;
+  }
+}
+```
+
+There is no combined send-and-wait method: `sendInvoice` followed by `waitForInvoice` is the whole of it, and keeping the two calls apart lets you send a run of invoices first and wait for them afterwards.
+
 #### close
 
 Closes the session. Always call this — preferably in a `try/finally` block — to avoid orphan sessions.
 
 #### waitForUpo
 
-Polls `sessionStatus.getSessionStatus()` until code 200 (success) or >= 400 (failure). Returns:
+Polls `sessionStatus.getSessionStatus()` until code 200 (success) or >= 400 (failure). A failed session throws `KSeFSessionFailedError` with the session status code, description and details. Returns:
 
 ```typescript
 interface UpoInfo {
@@ -443,10 +474,11 @@ When `extract: true`, the decrypted ZIP is passed to `unzip()` (`src/utils/zip.t
 
 | Limit | Default | Description |
 |-------|---------|-------------|
-| `maxFiles` | 10,000 | Maximum number of files in the ZIP |
+| `maxFiles` | 10,001 | Maximum number of files in the ZIP (a full package: 10,000 invoices + `_metadata.json`) |
 | `maxTotalUncompressedSize` | 2 GB | Total uncompressed size of all files |
 | `maxFileUncompressedSize` | 500 MB | Maximum size of a single file |
 | `maxCompressionRatio` | 200:1 | Maximum compression ratio (null to disable) |
+| `filter` | — | Extract only entries whose name it accepts; the rest still count toward the limits |
 
 Additionally, entries with `compressedSize === 0` but `uncompressedSize > 0` are rejected as suspicious metadata.
 
@@ -487,7 +519,7 @@ Load HWM store ──────►│  iteration 0..maxIterations:        │
                       └─────────────────────────────────────┘
 ```
 
-The KSeF export API has a limit on how many invoices it returns per export. If the result is truncated (`isTruncated: true`), the response includes `lastPermanentStorageDate` — the timestamp of the last invoice in the batch. The next iteration uses this as the new start date, effectively "paging" through the full dataset.
+The KSeF export API has a limit on how many invoices it returns per export. If the result is truncated (`isTruncated: true`), the response includes `lastPermanentStorageDate` — the timestamp of the last invoice in the batch. The next iteration uses this as the new start date, effectively "paging" through the full dataset. If KSeF leaves that field out, the workflow reads the last record's date from the package's `_metadata.json` instead.
 
 ### incrementalExportAndDownload
 
@@ -547,8 +579,14 @@ Pure functions for managing continuation points:
 ```typescript
 type ContinuationPoints = Record<string, string | undefined>;
 
-// After each export iteration, update the point for a subject type
-updateContinuationPoint(points, subjectType, exportPackage);
+// After each export iteration, update the point for a subject type.
+// Pass the package's _metadata.json invoices only for a
+// PermanentStorage filter: their permanentStorageDate is the
+// resume point, which would skip invoices under another date type.
+// A truncated package without lastPermanentStorageDate throws
+// if no records are given.
+const records = dateType === 'PermanentStorage' ? metadata.invoices : undefined;
+updateContinuationPoint(points, subjectType, exportPackage, records);
 
 // Get effective start date: saved HWM or fallback to windowFrom
 getEffectiveStartDate(points, subjectType, windowFrom);
@@ -560,8 +598,15 @@ deduplicateByKsefNumber(entries);
 `updateContinuationPoint` logic:
 
 - If truncated: save `lastPermanentStorageDate` (the date of the last invoice in the batch)
+- If truncated without `lastPermanentStorageDate` (KSeF may omit it): save the latest `permanentStorageDate` among the records passed as the optional fourth argument. These are the `invoices` from the package's `_metadata.json`; pass them only for a `PermanentStorage` date filter, since another date type would resume past unexported invoices. With no records, it throws and leaves the point unchanged, so no invoices are skipped.
 - If not truncated: save `permanentStorageHwmDate` (the server-reported high-water mark)
 - If neither date is available: delete the point (reset to window start)
+
+```typescript
+// Manual loop with exportAndDownload({ extract: true }):
+const meta = JSON.parse(result.files.get('_metadata.json')!.toString('utf-8'));
+updateContinuationPoint(points, subjectType, result, meta.invoices);
+```
 
 ### HWM Storage
 
@@ -772,7 +817,8 @@ All workflows throw standard library errors:
 | `KSeFApiError` / `KSeFRateLimitError` / etc. | HTTP errors from underlying service calls (see [HTTP Resilience](./http-resilience.md)) |
 | `KSeFValidationError` | Invalid input to `BatchFileBuilder` (empty ZIP, exceeds limits) or `parseUpoXml` (malformed XML) |
 | `Error('Polling timeout: ...')` | `pollUntil` exceeded `maxAttempts` |
-| `Error('Session failed: ...')` | Session status code >= 400 after polling |
+| `KSeFSessionFailedError` | Online or batch session status code >= 400 after polling (`code`, `description`, `details`, `referenceNumber`) |
+| `KSeFInvoiceRejectedError` | `waitForInvoice` — the invoice status code >= 400, e.g. 440 duplicate or 450 semantic error (`code`, `details`, `extensions`, `originalKsefNumber`) |
 | `Error('Export failed: ...')` | Export status code >= 400 after polling |
 | `Error('Download failed for part N: HTTP ...')` | Presigned URL download returned non-2xx |
 | `Error('zip contains too many files')`, etc. | ZIP bomb protection limits exceeded |

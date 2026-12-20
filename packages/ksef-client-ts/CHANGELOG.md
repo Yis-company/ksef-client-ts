@@ -2,6 +2,89 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.17.0] - 2026-11-21
+
+### Added
+
+- **Time-bounded and approved KSeF tokens** — tokens can carry a chosen validity period, and tokens created from a token-authenticated session can be approved from a stronger authentication session before use (KSeF API v2.10.0).
+- **Revised authentication status and active-session data** — opt-in operations expose the expanded sign-in method details and revised session records while older environments remain supported (KSeF API v2.10.0).
+- **Expanded context administration** — EU entities can receive collective-identifier management permission, and effective context limits can report the token allowance (KSeF API v2.10.0).
+- **Deprecation notices** — applications can receive or log advance notice when KSeF marks an operation for retirement and states its switch-off date (KSeF API v2.10.0).
+- **Command-line support for KSeF API 2.10.0** — token validity, token approval, revised token queries, token limits and test-environment approval expiry are available from the command line (KSeF API v2.10.0).
+
+### Changed (breaking)
+
+- **Certificate limit overrides must carry a value** — a hand-built test-environment request that includes an enrollment or certificate limit section must now set the limit in it, so an empty section fails at compile time instead of at KSeF (KSeF API v2.10.0).
+
+### Changed
+
+- **Older token and sign-in status operations are deprecated** — they continue to work for environments on earlier API versions until KSeF switches off sign-in status and session listing on 15 June 2027 and token management on 30 September 2027 (KSeF API v2.10.0).
+- **Updated to KSeF API v2.10.0** — the bundled API specification now tracks the current TEST release.
+
+## [0.16.0] - 2026-10-24
+
+### Changed (breaking)
+
+- **Node.js 22.23.4+, 24.22.1+ or 26.12.1+ now required** — support for Node.js 18 and 20 is dropped and only the 22, 24 and 26 release lines are supported, each from the release that fixes the Brotli decoder flaw that could let a malicious compressed response execute code (CVE-2026-111497).
+- **XSD validation on Node.js 26** — strict schema validation of invoices works on Node.js 26 after a one-time setup step described in the documentation.
+
+## [0.15.0] - 2026-10-18
+
+### Added
+
+- **Owner permissions in permission queries** — querying your own permissions now also returns the rights you hold as the owner of the context, and the command line lists them instead of reporting that no permissions were found (KSeF API v2.9.0).
+- **Unreadable request errors** — KSeF's error for a request it cannot read is now recognised, and the command line shows the error details naming the rejected field together with a hint on how to fix it (KSeF API v2.9.0).
+
+### Changed
+
+- **Updated to KSeF API v2.9.0** — the bundled API specification now tracks the current KSeF release.
+
+### Fixed
+
+- **Long server-requested waits** — a very long wait requested by KSeF after a rate limit or a temporary unavailability no longer stalls a request, which now fails straight away with the requested delay once it exceeds an adjustable ceiling.
+- **Invalid server-requested waits** — a negative wait time sent by KSeF now means an immediate retry and a malformed one falls back to the usual retry backoff, instead of being used as given.
+- **Invoices skipped in incremental export** — when KSeF truncates an export package without reporting where it stopped, the export now resumes from the package's last invoice instead of skipping ahead, and stops with an error rather than reporting a gap as complete when it cannot tell where to resume.
+- **Full export packages** — unpacking an exported package that holds the maximum of 10 000 invoices no longer fails because of the accompanying metadata file.
+
+## [0.14.0] - 2026-10-05
+
+### Added
+
+- **Waiting for a single invoice** — wait for the outcome of one sent invoice and get its KSeF number, or a dedicated rejection error carrying KSeF's code and details, including the original KSeF number of a duplicate so a lost send response can be recovered.
+- **Identifier validation on the test environment** — a session can be opened with KSeF's optional check of the tax and internal identifiers on each invoice, and since KSeF applies only one such option per session, asking for several at once is rejected before the session is opened (KSeF API v2.8.0).
+- **Temporarily unavailable sessions** — when KSeF pauses sending into an open session, this is now reported as its own error with the advice to open a new session and continue (KSeF API v2.8.0).
+- **New rate-limit groups** — the effective rate limits now include the separate limits for closing online and batch sessions, the anonymous limits and the reserved global group, and windows without a limit are recognisable as such and shown as unlimited in the command line (KSeF API v2.8.0).
+- **Collective identifier permission for entities and indirect grants** — the right to manage collective identifiers can now be granted to entities and indirectly, and it is reported in entity permission queries (KSeF API v2.8.1).
+- **Paging through collective identifiers** — identifiers and their invoices can be read page by page or all at once without handling continuation tokens by hand, with the option to stop and resume later, also from the command line.
+- **Earlier checks for collective identifiers** — malformed or repeated invoice numbers, invoices of different sellers, overlong descriptions and incomplete payment details are rejected before the request is sent instead of being refused by KSeF.
+- **Hints for common KSeF error codes** — the command line now suggests how to fix the most common KSeF errors, such as an unavailable session, an invalid continuation token, invoices of different sellers or an unknown encryption key.
+- **UTF-16 documents in PDF export** — invoices and receipts saved as UTF-16 now render to PDF, and the command line detects their document type correctly.
+
+### Changed
+
+- **Updated to KSeF API v2.8.1** — the bundled API specification now tracks the current KSeF release.
+- **Failed sessions report their status** — a session that ends in a failed state while waiting for its receipt or during a batch upload now raises a dedicated library error carrying the session's status code, description and details, so handlers that catch all library errors now see it too, while its message still begins as before and now ends with the status details when KSeF reports any.
+- **One option for the receipt format and session features** — the receipt format is now chosen together with the other optional session features, and the former dedicated setting remains as a deprecated alias.
+
+### Fixed
+
+- **Validation errors that carry only a code** — KSeF validation errors whose entries have no description were reported as generic errors and lost their codes, and an unknown encryption key in such a response was not recognised.
+- **Error details on unknown-key errors** — an error about an unknown KSeF encryption key now keeps the full list of errors and the trace identifier from the response, as other validation errors do.
+
+## [0.13.1] - 2026-10-01
+
+### Fixed
+
+- **Expired command-line sessions** — the command line now records when its access token expires, so an expired session is refreshed or re-established automatically instead of failing as unauthorized.
+- **Certificate login from the command line** — logging in with a certificate now uses that certificate even when a KSeF token is also stored, instead of silently falling back to the token.
+- **Private key file permissions** — a private key generated from the command line is now readable only by its owner.
+- **Re-downloaded invoices in incremental export** — each run now stops where KSeF has finished storing invoices, so the next run no longer downloads the same invoices again.
+- **Stalled or failed export downloads** — downloading export parts now times out and retries temporary failures instead of hanging or aborting the whole export.
+- **Exports of an empty period** — unpacking an export that contains no invoices now returns no files instead of failing.
+- **Repeated actions after a lost response** — requests that create or change something, such as sending an invoice, opening a session or generating a token, are no longer repeated after a timeout, a dropped connection or a server error, since KSeF may already have acted on them; read-only queries are still retried.
+
+Most of these fixes were contributed from the [Yis-company fork](https://github.com/Yis-company/ksef-client-ts) by Yi Tam.
+
 ## [0.13.1-yis.4] - 2026-09-30
 
 ### Fixed

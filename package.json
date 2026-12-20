@@ -3,6 +3,9 @@
   "workspaces": [
     "packages/*"
   ],
+  "resolutions": {
+    "nan": "^2.30.0"
+  },
   "scripts": {
     "build": "bun run --cwd packages/ksef-client-ts build",
     "dev": "bun run --cwd packages/ksef-client-ts dev",

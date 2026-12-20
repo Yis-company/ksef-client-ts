@@ -4,7 +4,7 @@ Guidance for any AI coding agent working in this repository: how the project is 
 
 ## Project
 
-Bun-managed workspace monorepo (bun is the package manager; Node.js is the runtime). The library (`ksef-client-ts`) lives in `packages/ksef-client-ts/`. TypeScript client for the Polish National e-Invoice System (KSeF) API v2. Targets Node.js 18+ with dual ESM/CJS output. Current version and release history are in `packages/ksef-client-ts/CHANGELOG.md`.
+Bun-managed workspace monorepo (bun is the package manager; Node.js is the runtime). The library (`ksef-client-ts`) lives in `packages/ksef-client-ts/`. TypeScript client for the Polish National e-Invoice System (KSeF) API v2. Targets Node.js 22.23.4+, 24.22.1+ and 26.12.1+ with dual ESM/CJS output. Current version and release history are in `packages/ksef-client-ts/CHANGELOG.md`.
 
 ## Commands
 
@@ -28,7 +28,7 @@ Run a single test file: `bun run --cwd packages/ksef-client-ts vitest run tests/
 
 Tests live in `packages/ksef-client-ts/tests/**/*.test.ts` (vitest, globals enabled). Unit tests in `tests/unit/`, E2E tests in `tests/e2e/` (relative to the package).
 
-E2E specs drive the **live KSeF TEST API** (`environment: 'TEST'`, creds from `KSEF_TEST_TOKEN`/`KSEF_TEST_NIP`) — never DEMO or PROD. The PDF specs (35, 36) are the exception: no network at all, they render locally into `.pdf-preview/` (override with `KSEF_PDF_OUT`) and need `bun run build` first; `--env test` there only picks the host printed in the QR link, so keep it on TEST like everything else.
+E2E specs drive the **live KSeF TEST API** (`environment: 'TEST'`) — never DEMO or PROD. No secrets are needed: each spec logs in with a self-signed company-seal certificate for a random NIP (`authenticateWithCert` in `tests/e2e/helpers/auth.ts`), and the token specs mint their own token after that. The PDF specs (35, 36) are the exception: no network at all, they render locally into `.pdf-preview/` (override with `KSEF_PDF_OUT`) and need `bun run build` first; `--env test` there only picks the host printed in the QR link, so keep it on TEST like everything else.
 
 **Package manager is bun** (`bun.lock`, CI pins bun 1.4.4). Do not use npm or yarn to install. `bunfig.toml` sets `linker = "hoisted"` (flat `node_modules`, like the previous Yarn `nodeLinker: node-modules`). Build, tests and the CLI still run on **Node.js**: `bun run <script>` executes tools such as vitest and tsup through their `#!/usr/bin/env node` shebangs, so never add `--bun` to those scripts. Publishing stays `npm publish`.
 
@@ -141,7 +141,7 @@ Invoice number (`P_2` in XML) must be unique — resubmitting gives error 440 (D
 
 ### OpenAPI spec
 
-`packages/ksef-client-ts/docs/open-api.json` is the KSeF API OpenAPI specification (source of truth, KSeF API v2.7.1, build `2.7.1-te`; synced from the live TEST endpoint `https://api-test.ksef.mf.gov.pl/docs/v2/openapi.json`). Note: TEST/DEMO lead while PROD trails, so the vendored spec can be ahead of what PROD serves. Update it with `bun run sync-openapi` (`--env demo|prod` to pull from another environment, `--dry-run` to preview the delta), which writes the served document verbatim. Per-domain chunks in `packages/ksef-client-ts/docs/openapi-chunks/` (10 chunks + manifest; descriptions stripped to save tokens). Regenerate with `bun run split-openapi` after every sync. Validate coverage with `bun run check-api`.
+`packages/ksef-client-ts/docs/open-api.json` is the KSeF API OpenAPI specification (source of truth, KSeF API v2.10.0, build `2.10.0-te-20261117.2`; synced from the live TEST endpoint `https://api-test.ksef.mf.gov.pl/docs/v2/openapi.json`). Note: TEST gets new API versions first and DEMO and PROD can trail it (at the time of writing TEST serves 2.10.0 while DEMO and PROD still serve 2.9.0), so the vendored spec can be ahead of what DEMO and PROD serve. Update it with `bun run sync-openapi` (`--env demo|prod` to pull from another environment, `--dry-run` to preview the delta), which writes the served document verbatim. Per-domain chunks in `packages/ksef-client-ts/docs/openapi-chunks/` (10 chunks + manifest; descriptions stripped to save tokens). Regenerate with `bun run split-openapi` after every sync. Validate coverage with `bun run check-api`.
 
 ### XSD schemas
 
@@ -149,9 +149,9 @@ Invoice number (`P_2` in XML) must be unique — resubmitting gives error 440 (D
 
 ### Error hierarchy
 
-`KSeFError` (base) → `KSeFApiError` (generic HTTP), `KSeFBadRequestError` (400), `KSeFUnauthorizedError` (401), `KSeFForbiddenError` (403), `KSeFGoneError` (410, retention expired), `KSeFRateLimitError` (429), `KSeFBatchTimeoutError` (KSeF code 21208), `KSeFUnknownPublicKeyError` (KSeF code 21470, pre-empts `KSeFBadRequestError`), `KSeFAuthStatusError`, `KSeFSessionExpiredError`, `KSeFValidationError` (builder validation), `KSeFXsdValidationError` (XSD schema validation), `KSeFMetadataPaginationError` (paging cannot advance), `KSeFCircuitOpenError` (circuit breaker fail-fast).
+`KSeFError` (base) → `KSeFApiError` (generic HTTP), `KSeFBadRequestError` (400), `KSeFUnauthorizedError` (401), `KSeFForbiddenError` (403), `KSeFGoneError` (410, retention expired), `KSeFRateLimitError` (429), `KSeFBatchTimeoutError` (KSeF code 21208), `KSeFUnknownPublicKeyError` (KSeF code 21470, pre-empts `KSeFBadRequestError`), `KSeFSessionUnavailableError` (KSeF code 21184, session temporarily unavailable, pre-empts `KSeFBadRequestError` and `KSeFUnknownPublicKeyError`), `KSeFAuthStatusError`, `KSeFSessionExpiredError`, `KSeFSessionFailedError` (session ended in a failed status while waiting for UPO), `KSeFInvoiceRejectedError` (`waitForInvoice` — invoice status ≥ 400, e.g. 440 duplicate with `originalKsefNumber`), `KSeFValidationError` (builder validation), `KSeFXsdValidationError` (XSD schema validation), `KSeFMetadataPaginationError` (paging cannot advance), `KSeFPaginationError` (continuation-token paging repeats a token or hits its page cap), `KSeFCircuitOpenError` (circuit breaker fail-fast).
 
-`RestClient.ensureSuccess` reads body text once, then parses per status code (400→429→401→403→410), falling back to a KSeF-error-code check and then generic `KSeFApiError`.
+`RestClient.ensureSuccess` reads body text once, then parses per status code (400→429→401→403→410), falling back to a KSeF-error-code check and then generic `KSeFApiError`. Within 400, KSeF codes are checked in both body formats in the order 21184 → 21470 (→ 21208 for legacy bodies) before the generic 400 class.
 
 ### CI/CD
 
@@ -160,6 +160,7 @@ GitHub Actions workflows in `.github/workflows/` (the `.github/` dir stays at th
 - `release.yml` — on tag `v*`: create GitHub Release (from `packages/ksef-client-ts/CHANGELOG.md`), then publish `@yis-company/ksef-client-ts` to npmjs.org (npm Trusted Publishing via OIDC — no npm token or secret) and GitHub Packages in parallel
 - `deploy-docs.yml` — VitePress → GitHub Pages (artifact from `packages/ksef-client-ts/docs/.vitepress/dist`)
 - `deno-smoke.yml` — Deno runtime smoke test (`deno task smoke`, run in the package dir)
+- `agent-trigger.yml` — manual gate to the Paperclip routine: putting the `agent-run` label on an issue (or running the workflow with an issue number; `dry_run` only prints the payload) sends that issue to the routine webhook and swaps the label for `agent-queued`. Runs only for logins listed in the `AGENT_TRIGGER_USERS` repository variable; needs the `PAPERCLIP_WEBHOOK_URL` and `PAPERCLIP_WEBHOOK_SECRET` secrets
 
 Automated PR review is CodeRabbit (GitHub App, configured in `.coderabbit.yaml`), not a workflow, plus human review. There is deliberately no bot-review workflow — see `docs/decisions/0001-retire-codex-pr-review-workflow.md` before adding one.
 

@@ -113,7 +113,7 @@ One-shot command for CI jobs and disposable hosts: after `ksef auth login --toke
 ## Sessions
 
 ```bash
-ksef session open                             # Open online session
+ksef session open [--feature F]               # Open online session (--feature sets X-KSeF-Feature, TEST only)
 ksef session close [ref]                      # Close session (current or by ref)
 ksef session status [ref]                     # Check session status
 ksef session list [--type online|batch]       # List sessions (tabular view shows Reference, Status, Created, Updated, Total, Success, Failed)
@@ -125,6 +125,16 @@ ksef session active [--pageSize N]            # List active authentication sessi
 ksef session revoke <ref>                     # Revoke an active session by reference
 ksef session revoke --current                 # Revoke the current active session
 ```
+
+### Session Features
+
+`--feature` sets the `X-KSeF-Feature` header on `ksef session open`. With `subject-identifier-validation` (TEST only) KSeF checks the NIP numbers and internal identifiers of the parties on each invoice and rejects an invoice with an invalid one (status 450):
+
+```bash
+ksef session open --env test --feature subject-identifier-validation
+```
+
+The flag takes a comma-separated list for consistency with other list flags, but KSeF applies only one feature per session, so more than one distinct value is rejected before the session is opened.
 
 ### UPO Download
 
@@ -300,6 +310,8 @@ ksef permission grant --type authorization \
 
 Supported grant types: `person`, `entity`, `authorization`, `indirect`, `subunit`, `eu-entity-admin`, `eu-entity-representative`. Each type requires specific flags — the CLI will report missing fields.
 
+For `entity` and `indirect` grants, `--permissions` takes `InvoiceRead`, `InvoiceWrite`, and `CollectiveIdentifierManage` (managing collective identifiers, KSeF API v2.8.1). `eu-entity-representative` grants take the same three values; `CollectiveIdentifierManage` there needs KSeF API v2.10.0. An `eu-entity-admin` grant carries no permission list — it makes the subject the administrator of the EU entity context.
+
 Add `--canDelegate` to allow the subject to further delegate permissions to their own employees (corresponds to "Zakres uprawnień" in the KSeF web portal).
 
 ### Other Permission Commands
@@ -316,6 +328,8 @@ ksef permission attachment-status                              # Check if attach
 
 Search types: `personal`, `persons`, `subunits`, `entities`, `entities-grants`, `subordinate-entities`, `authorizations`, `eu-entities`.
 
+`--type personal` also prints the rights you hold as the owner of the context, on an `Owner permissions:` line above the table. The context owner has no individual grants, so for an owner this line is often the whole answer; `No permissions found.` appears only when both lists are empty. With `--json` the full response is printed, including `ownerPermissions` (KSeF API v2.9.0).
+
 For `--type personal` and `--type entities-grants`, results can be filtered by a context identifier (NIP or a VAT-group subunit `InternalId`, 10-16 characters — typically 16):
 
 ```bash
@@ -328,17 +342,35 @@ ksef permission search --type personal        --context-type Nip        --contex
 ## Tokens
 
 ```bash
-ksef token generate --permissions InvoiceRead,InvoiceWrite    # Generate a new token
-ksef token generate --permissions InvoiceRead --description "Read-only" --validTo 2026-12-31
-
+ksef token generate --permissions InvoiceRead,InvoiceWrite --description "Read-write"   # Generate a new token
 ksef token list [--status Active,Pending]                     # List tokens
 ksef token get <ref>                                          # Get token details
 ksef token revoke <ref>                                       # Revoke a token
 ```
 
+Tokens generated since 2026-11-07 without `--rev2` are valid for 90 days. With `--rev2`, 90 days is only the default: you can set an end date up to 365 days after the start (see below).
+
 ::: warning
 The token value is displayed only once during generation. It cannot be retrieved later.
 :::
+
+### Validity period and approval (KSeF API 2.10.0)
+
+KSeF API 2.10.0 adds a second revision of the token operations: a token gets a validity period, more statuses, a failure reason, and — when it is generated from a session signed in with a KSeF token — an approval step. The CLI uses it only when you ask for it with `--rev2`; the same arguments create the same kind of token on every environment. Environments still on KSeF API 2.9.0 do not serve it.
+
+```bash
+ksef token generate --permissions InvoiceRead --description "CI token" --rev2       # Server defaults: valid from now, for 90 days
+ksef token generate --permissions InvoiceRead --description "CI token" \
+  --valid-from 2026-12-01 --valid-to 2027-02-28                                      # Either date implies --rev2
+ksef token list --rev2 [--status AwaitingApproval,Expired] [--valid-from 2026-11-01] [--valid-to 2026-12-31]
+ksef token get <ref> --rev2
+ksef token approve <ref>                                                             # Approve a token awaiting approval
+```
+
+- `--valid-from` / `--valid-to` take an ISO 8601 date or date-time. A bare date starts at 00:00 UTC (`--valid-from`) or ends at 23:59:59.999 UTC (`--valid-to`). The server enforces the allowed window: the start at most 60 days ahead, the end at most 365 days after the start.
+- `ksef token list --rev2` and `ksef token get --rev2` show the validity dates, the status (`Pending`, `Active`, `Revoking`, `Revoked`, `Failed`, `NotYetActive`, `AwaitingApproval`, `ApprovalExpired`, `Expired`) and the failure reason of a `Failed` token. A status or permission this CLI version does not know yet is shown as the server sent it. `--valid-from` / `--valid-to` are filters of the `--rev2` listing only.
+- A token generated with `--rev2` from a session signed in with a KSeF token waits in `AwaitingApproval` and must be approved within 24 hours with `ksef token approve <ref>`; the command prints this reminder after generation. Approval needs a session signed in with a certificate or XAdES — from a KSeF-token session KSeF rejects it with error 26005.
+- With `--json`, the `--rev2` variants print the raw API response.
 
 ## Certificates
 
@@ -373,10 +405,14 @@ ksef cert retrieve --serial <serial1>,<serial2>  # Retrieve certificates by seri
 View effective KSeF API limits for the current context. Requires an active session.
 
 ```bash
-ksef limits context                              # Context limits (invoice size, count per session type)
+ksef limits context                              # Context limits (invoice size, count per session type, token count)
 ksef limits subject                              # Subject limits (max enrollments, certificates)
 ksef limits rate                                 # API rate limits (per-category table)
 ```
+
+`ksef limits context` adds a `Tokens — Max Tokens` row — the number of tokens the context may hold — when the server reports it (KSeF API v2.10.0); environments on 2.9.0 do not, and the row is left out.
+
+`ksef limits rate` lists every group KSeF reports, including `onlineSessionClose`, `batchSessionClose`, `anonymous`, and `global` (KSeF API v2.8.0). A window KSeF reports as `-1` has no limit and is shown as `unlimited`; `--json` prints the raw `-1`. The `global` group is the per-IP limit: KSeF announced it in 2.8.0 as not yet enforced, but since 2.9.0 TEST reports a finite per-second value (75), so do not expect its windows to read `unlimited`.
 
 ## Collective Identifiers
 
@@ -389,6 +425,8 @@ ksef collective-identifier list --from 2026-07-01 [--to ...]    # List identifie
 ksef collective-identifier by-ksef <ksefNumber>                 # Identifiers a given invoice belongs to
 ksef collective-identifier invoices <numbers>                   # Invoices inside identifiers (comma-separated, max 10)
 ```
+
+`list`, `by-ksef` and `invoices` print one page at a time: `--pageSize` sets its size and `--continue <token>` fetches the page the previous run pointed to. Add `--all` to fetch every remaining page in one run; with `--json` the output keeps the single-page shape, holding all items and no continuation token.
 
 ## Peppol
 
@@ -504,7 +542,7 @@ ksef test-data update-certificate --serial 0123456789ABCDEF --valid-to 2026-12-3
 
 ### Rate limits (requires session)
 
-Every category is required, and each takes `perSecond`, `perMinute`, and `perHour`. KSeF rejects the request if any category is missing. It also range-checks each category separately: `collectiveIdentifier` is capped at 10 per second, 60 per minute, and 120 per hour, well below the other categories.
+Every category is required, and each takes `perSecond`, `perMinute`, and `perHour`. KSeF rejects the request if any category is missing. The override covers the 13 categories below only: the groups added in KSeF API v2.8.0 (`onlineSessionClose`, `batchSessionClose`, `anonymous`, `global`) are reported by `ksef limits rate` but are not part of the override request. It also range-checks each category separately: `collectiveIdentifier` is capped at 10 per second, 60 per minute, and 120 per hour, well below the other categories.
 
 ```bash
 ksef test-data set-rate-limits --limits '{
@@ -532,6 +570,14 @@ ksef test-data set-production-rate-limits
 ksef test-data block-context --context-value 1234567890 --context-type Nip
 ksef test-data unblock-context --context-value 1234567890 --context-type Nip
 ```
+
+### Token approval (requires session)
+
+```bash
+ksef test-data expire-token-approval <ref>      # End the 24-hour approval window of a token now (KSeF API v2.10.0)
+```
+
+The token must be in `AwaitingApproval`; afterwards `ksef token get <ref> --rev2` shows `ApprovalExpired`.
 
 ## Doctor (Health Check)
 
@@ -579,6 +625,22 @@ The CLI provides contextual hints after common errors:
 | HTTP 410 | The operation has aged out. Re-submit the request if still relevant. |
 | Rate limited | Retry after N seconds. |
 | Network error | Run `ksef doctor` to diagnose connectivity issues. |
+
+Some KSeF error codes get a dedicated hint, shown instead of the HTTP status hint above. The codes are read from the error list, from the legacy exception list and from the error class itself; each distinct code is answered once, as `Hint [code]: …`:
+
+| Code | Hint |
+|------|------|
+| 21184 | The session is temporarily unavailable — run `ksef session open` and send the remaining invoices in the new session. |
+| 21208 | The batch session expired before all parts were uploaded — send the batch again with `ksef invoice send`. |
+| 21418 | The continuation token is invalid — start the listing again without `--continue`. |
+| 21470 | KSeF no longer accepts the encryption key (likely mid key rotation) — wait a moment and run the command again. |
+| 26005 | A token cannot be approved from a session signed in with a KSeF token — sign in with a certificate or a XAdES signature and run `ksef token approve` again. |
+| 71004 | A collective identifier groups invoices of one seller only — remove the invoices of other sellers. |
+| 71005 | The invoice list repeats a KSeF number — remove the duplicates. |
+| 21001 | KSeF could not read the request — a value has the wrong type or is not one KSeF accepts; check the field named in the error details. |
+| 21405 | Generic input validation — fix the values named in the error details. Shown only when no more specific code applies. |
+
+Hints are printed only in the human-readable output; `--json` emits the error payload alone.
 
 ## Reading CLI Errors
 

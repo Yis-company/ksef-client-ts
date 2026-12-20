@@ -12,6 +12,7 @@ import { KSeFGoneError } from '../../../src/errors/ksef-gone-error.js';
 import { KSeFBadRequestError } from '../../../src/errors/ksef-bad-request-error.js';
 import { KSeFBatchTimeoutError } from '../../../src/errors/ksef-batch-timeout-error.js';
 import { KSeFUnknownPublicKeyError } from '../../../src/errors/ksef-unknown-public-key-error.js';
+import { KSeFSessionUnavailableError } from '../../../src/errors/ksef-session-unavailable-error.js';
 
 const defaultOptions: ResolvedOptions = {
   baseUrl: 'https://ksef-test.mf.gov.pl/api',
@@ -210,6 +211,33 @@ describe('RestClient', () => {
       });
     });
 
+    describe('retry-safe POST', () => {
+      const query = () => RestRequest.post('/invoices/query/metadata').body({}).retrySafe();
+
+      it('is retried after a timeout', async () => {
+        const error = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+        const transport = vi.fn<TransportFn>()
+          .mockRejectedValueOnce(error)
+          .mockResolvedValueOnce(mockResponse(200, { invoices: [] }));
+
+        const client = createClient(transport);
+        const result = await client.execute<{ invoices: unknown[] }>(query());
+
+        expect(result.body).toEqual({ invoices: [] });
+        expect(transport).toHaveBeenCalledTimes(2);
+      });
+
+      it.each([500, 502, 503, 504])('is retried on %i', async (status) => {
+        const transport = vi.fn<TransportFn>()
+          .mockResolvedValueOnce(mockResponse(status))
+          .mockResolvedValueOnce(mockResponse(200, { invoices: [] }));
+
+        const client = createClient(transport);
+        await client.execute(query());
+        expect(transport).toHaveBeenCalledTimes(2);
+      });
+    });
+
     it('retries DELETE requests on 500', async () => {
       const transport = vi.fn<TransportFn>()
         .mockResolvedValueOnce(mockResponse(500))
@@ -221,6 +249,197 @@ describe('RestClient', () => {
       expect(result.body).toEqual({ deleted: true });
       expect(transport).toHaveBeenCalledTimes(2);
       expect(transport.mock.calls[0]![1].method).toBe('DELETE');
+    });
+
+    describe('Retry-After', () => {
+      // A backoff this long cannot be mistaken for the Retry-After delay.
+      const slowBackoff = {
+        maxRetries: 2,
+        baseDelayMs: 60_000,
+        maxDelayMs: 60_000,
+        retryableStatusCodes: [429, 500, 502, 503, 504],
+        retryNetworkErrors: true,
+      };
+
+      beforeEach(() => {
+        vi.useFakeTimers();
+      });
+
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      it.each([429, 503])('waits exactly the Retry-After delay on %i within the limit', async (status) => {
+        const transport = vi.fn<TransportFn>()
+          .mockResolvedValueOnce(mockResponse(status, {}, { 'Retry-After': '5' }))
+          .mockResolvedValueOnce(mockResponse(200, { ok: true }));
+        const client = createClient(transport, { retryPolicy: slowBackoff });
+
+        const result = client.execute<{ ok: boolean }>(RestRequest.get('/test'));
+        await vi.advanceTimersByTimeAsync(4_999);
+        expect(transport).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+
+        await expect(result).resolves.toMatchObject({ body: { ok: true } });
+        expect(transport).toHaveBeenCalledTimes(2);
+      });
+
+      it('fails at once with the server value when a 429 asks for more than the limit', async () => {
+        const transport = vi.fn<TransportFn>()
+          .mockResolvedValue(mockResponse(429, {}, { 'Retry-After': '3600' }));
+        const client = createClient(transport, { retryPolicy: slowBackoff });
+
+        // Under fake timers any sleep would never end, so settling proves there was none.
+        const err = await client.execute(RestRequest.get('/test')).catch((e: unknown) => e);
+
+        expect(err).toBeInstanceOf(KSeFRateLimitError);
+        expect((err as KSeFRateLimitError).retryAfterSeconds).toBe(3600);
+        expect(transport).toHaveBeenCalledTimes(1);
+      });
+
+      it('does not retry a POST whose 429 asks for more than the limit', async () => {
+        const transport = vi.fn<TransportFn>()
+          .mockResolvedValue(mockResponse(429, {}, { 'Retry-After': '121' }));
+        const client = createClient(transport, { retryPolicy: slowBackoff });
+
+        await expect(
+          client.execute(RestRequest.post('/sessions/online').body({})),
+        ).rejects.toThrow(KSeFRateLimitError);
+        expect(transport).toHaveBeenCalledTimes(1);
+      });
+
+      it('does not re-acquire a rate-limit token when the wait is over the limit', async () => {
+        const acquire = vi.fn().mockResolvedValue(undefined);
+        const transport = vi.fn<TransportFn>()
+          .mockResolvedValue(mockResponse(429, {}, { 'Retry-After': '3600' }));
+        const client = createClient(transport, {
+          retryPolicy: slowBackoff,
+          rateLimitPolicy: { acquire } as unknown as RateLimitPolicy,
+        });
+
+        await expect(client.execute(RestRequest.get('/test'))).rejects.toThrow(KSeFRateLimitError);
+        expect(acquire).toHaveBeenCalledTimes(1);
+      });
+
+      it('returns a 503 that asks for more than the limit without retrying', async () => {
+        const transport = vi.fn<TransportFn>()
+          .mockResolvedValue(mockResponse(503, {}, { 'Retry-After': '3600' }));
+        const client = createClient(transport, { retryPolicy: slowBackoff });
+
+        const err = await client.execute(RestRequest.get('/test')).catch((e: unknown) => e);
+
+        expect(err).toBeInstanceOf(KSeFApiError);
+        expect((err as KSeFApiError).statusCode).toBe(503);
+        expect(transport).toHaveBeenCalledTimes(1);
+      });
+
+      it('falls back to backoff on 503 without Retry-After', async () => {
+        const transport = vi.fn<TransportFn>()
+          .mockResolvedValueOnce(mockResponse(503))
+          .mockResolvedValueOnce(mockResponse(200, { ok: true }));
+        const client = createClient(transport, {
+          retryPolicy: { ...slowBackoff, baseDelayMs: 1_000, maxDelayMs: 1_000 },
+        });
+
+        const result = client.execute(RestRequest.get('/test'));
+        await vi.advanceTimersByTimeAsync(999);
+        expect(transport).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+
+        await expect(result).resolves.toMatchObject({ statusCode: 200 });
+      });
+
+      it('retries at once on a negative Retry-After', async () => {
+        const transport = vi.fn<TransportFn>()
+          .mockResolvedValueOnce(mockResponse(429, {}, { 'Retry-After': '-30' }))
+          .mockResolvedValueOnce(mockResponse(200, { ok: true }));
+        const client = createClient(transport, { retryPolicy: slowBackoff });
+
+        const result = client.execute(RestRequest.get('/test'));
+        await vi.advanceTimersByTimeAsync(0);
+
+        await expect(result).resolves.toMatchObject({ statusCode: 200 });
+        expect(transport).toHaveBeenCalledTimes(2);
+      });
+
+      it('retries at once on a Retry-After date in the past', async () => {
+        const past = new Date(Date.now() - 60_000).toUTCString();
+        const transport = vi.fn<TransportFn>()
+          .mockResolvedValueOnce(mockResponse(503, {}, { 'Retry-After': past }))
+          .mockResolvedValueOnce(mockResponse(200, { ok: true }));
+        const client = createClient(transport, { retryPolicy: slowBackoff });
+
+        const result = client.execute(RestRequest.get('/test'));
+        await vi.advanceTimersByTimeAsync(0);
+
+        await expect(result).resolves.toMatchObject({ statusCode: 200 });
+        expect(transport).toHaveBeenCalledTimes(2);
+      });
+
+      it('applies a lower maxRetryAfterMs override', async () => {
+        const transport = vi.fn<TransportFn>()
+          .mockResolvedValue(mockResponse(429, {}, { 'Retry-After': '2' }));
+        const client = createClient(transport, { retryPolicy: { ...slowBackoff, maxRetryAfterMs: 1_000 } });
+
+        await expect(client.execute(RestRequest.get('/test'))).rejects.toThrow(KSeFRateLimitError);
+        expect(transport).toHaveBeenCalledTimes(1);
+      });
+
+      it('waits for any value when maxRetryAfterMs is Infinity', async () => {
+        const transport = vi.fn<TransportFn>()
+          .mockResolvedValueOnce(mockResponse(429, {}, { 'Retry-After': '3600' }))
+          .mockResolvedValueOnce(mockResponse(200, { ok: true }));
+        const client = createClient(transport, { retryPolicy: { ...slowBackoff, maxRetryAfterMs: Infinity } });
+
+        const result = client.execute(RestRequest.get('/test'));
+        await vi.advanceTimersByTimeAsync(3_600_000);
+
+        await expect(result).resolves.toMatchObject({ statusCode: 200 });
+        expect(transport).toHaveBeenCalledTimes(2);
+      });
+
+      it.each([
+        ['Infinity', Infinity],
+        ['above the timer limit', 2_147_483_648],
+      ])('fails at once on a Retry-After beyond the timer limit when maxRetryAfterMs is %s', async (_label, maxRetryAfterMs) => {
+        // 30 days: setTimeout would fire after ~1 ms, so this must not be "waited".
+        const transport = vi.fn<TransportFn>()
+          .mockResolvedValueOnce(mockResponse(429, {}, { 'Retry-After': '2592000' }))
+          .mockResolvedValueOnce(mockResponse(200, { ok: true }));
+        const client = createClient(transport, { retryPolicy: { ...slowBackoff, maxRetryAfterMs } });
+
+        const result = client.execute(RestRequest.get('/test'));
+        const settled = expect(result).rejects.toThrow(KSeFRateLimitError);
+        await vi.advanceTimersByTimeAsync(10);
+
+        await settled;
+        expect(transport).toHaveBeenCalledTimes(1);
+      });
+
+      it('fails at once on an HTTP-date Retry-After beyond the timer limit when maxRetryAfterMs is Infinity', async () => {
+        const farFuture = new Date(Date.now() + 30 * 24 * 3_600_000).toUTCString();
+        const transport = vi.fn<TransportFn>()
+          .mockResolvedValueOnce(mockResponse(503, {}, { 'Retry-After': farFuture }))
+          .mockResolvedValueOnce(mockResponse(200, { ok: true }));
+        const client = createClient(transport, { retryPolicy: { ...slowBackoff, maxRetryAfterMs: Infinity } });
+
+        const result = client.execute(RestRequest.get('/test'));
+        const settled = expect(result).rejects.toBeInstanceOf(KSeFApiError);
+        await vi.advanceTimersByTimeAsync(10);
+
+        await settled;
+        expect(transport).toHaveBeenCalledTimes(1);
+      });
+
+      it('fails at once on a far-future HTTP-date Retry-After under the default cap', async () => {
+        const farFuture = new Date(Date.now() + 30 * 24 * 3_600_000).toUTCString();
+        const transport = vi.fn<TransportFn>()
+          .mockResolvedValue(mockResponse(429, {}, { 'Retry-After': farFuture }));
+        const client = createClient(transport, { retryPolicy: slowBackoff });
+
+        await expect(client.execute(RestRequest.get('/test'))).rejects.toThrow(KSeFRateLimitError);
+        expect(transport).toHaveBeenCalledTimes(1);
+      });
     });
   });
 
@@ -703,6 +922,169 @@ describe('RestClient', () => {
         title: 'Bad Request',
         status: 400,
         errors: [{ code: 'not-a-number', description: 'oops' }],
+      }));
+
+      const client = createClient(transport);
+      const err = await client.execute(RestRequest.get('/test')).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(KSeFApiError);
+      expect(err).not.toBeInstanceOf(KSeFBadRequestError);
+    });
+
+    it('accepts 400 Problem Details whose errors items carry only a code', async () => {
+      const transport = vi.fn<TransportFn>().mockResolvedValue(mockResponse(400, {
+        title: 'Bad Request',
+        status: 400,
+        errors: [{ code: 21405 }],
+      }));
+
+      const client = createClient(transport);
+      const err = await client.execute(RestRequest.get('/test')).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(KSeFBadRequestError);
+      expect((err as KSeFBadRequestError).errors).toEqual([{ code: 21405 }]);
+    });
+
+    it('throws KSeFUnknownPublicKeyError on 400 Problem Details with a code-only 21470 item', async () => {
+      const transport = vi.fn<TransportFn>().mockResolvedValue(mockResponse(400, {
+        title: 'Bad Request',
+        status: 400,
+        errors: [{ code: 21470 }],
+      }));
+
+      const client = createClient(transport);
+      const err = await client.execute(RestRequest.get('/test')).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(KSeFUnknownPublicKeyError);
+      expect((err as KSeFUnknownPublicKeyError).message).toContain('KSeF 21470');
+    });
+
+    it('keeps every code of a 400 Problem Details list mixing described and code-only items', async () => {
+      const transport = vi.fn<TransportFn>().mockResolvedValue(mockResponse(400, {
+        title: 'Bad Request',
+        status: 400,
+        detail: 'Validation failed',
+        errors: [
+          { code: 21405, description: 'Invalid field', details: ['P_1'] },
+          { code: 21406 },
+        ],
+      }));
+
+      const client = createClient(transport);
+      const err = await client.execute(RestRequest.get('/test')).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(KSeFBadRequestError);
+      expect((err as KSeFBadRequestError).errors.map((e) => e.code)).toEqual([21405, 21406]);
+      expect((err as KSeFBadRequestError).errors[0]!.description).toBe('Invalid field');
+      expect((err as KSeFBadRequestError).errors[1]!.description).toBeUndefined();
+    });
+
+    it('routes a mixed 400 Problem Details list containing a code-only 21470 to KSeFUnknownPublicKeyError', async () => {
+      const transport = vi.fn<TransportFn>().mockResolvedValue(mockResponse(400, {
+        title: 'Bad Request',
+        status: 400,
+        detail: 'Encryption rejected',
+        errors: [{ code: 21405, description: 'Invalid field' }, { code: 21470 }],
+      }));
+
+      const client = createClient(transport);
+      const err = await client.execute(RestRequest.get('/test')).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(KSeFUnknownPublicKeyError);
+      expect((err as KSeFUnknownPublicKeyError).message).toBe('Encryption rejected');
+    });
+
+    it('throws KSeFSessionUnavailableError on 400 Problem Details with errors[].code 21184', async () => {
+      const transport = vi.fn<TransportFn>().mockResolvedValue(mockResponse(400, {
+        title: 'Bad Request',
+        status: 400,
+        errors: [{ code: 21184, description: 'Sesja tymczasowo niedostępna.' }],
+      }));
+
+      const client = createClient(transport);
+      const err = await client.execute(RestRequest.post('/test')).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(KSeFSessionUnavailableError);
+      expect(err).toBeInstanceOf(KSeFApiError);
+      expect(err).not.toBeInstanceOf(KSeFBadRequestError);
+      expect((err as KSeFSessionUnavailableError).errorCode).toBe(21184);
+      expect((err as KSeFSessionUnavailableError).statusCode).toBe(400);
+      expect((err as KSeFSessionUnavailableError).message).toBe('Sesja tymczasowo niedostępna.');
+      expect((err as KSeFSessionUnavailableError).errors).toEqual([
+        { code: 21184, description: 'Sesja tymczasowo niedostępna.' },
+      ]);
+    });
+
+    it('throws KSeFSessionUnavailableError on 400 Problem Details with a code-only 21184 item', async () => {
+      const transport = vi.fn<TransportFn>().mockResolvedValue(mockResponse(400, {
+        title: 'Bad Request',
+        status: 400,
+        errors: [{ code: 21184 }],
+      }));
+
+      const client = createClient(transport);
+      const err = await client.execute(RestRequest.post('/test')).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(KSeFSessionUnavailableError);
+      expect((err as KSeFSessionUnavailableError).message).toContain('open a new session');
+    });
+
+    it('throws KSeFSessionUnavailableError on 400 legacy body with exceptionCode 21184', async () => {
+      const body = {
+        exception: {
+          exceptionDetailList: [
+            { exceptionCode: 21184, exceptionDescription: 'Sesja tymczasowo niedostępna.' },
+          ],
+        },
+      };
+      const transport = vi.fn<TransportFn>().mockResolvedValue(mockResponse(400, body));
+
+      const client = createClient(transport);
+      const err = await client.execute(RestRequest.post('/test')).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(KSeFSessionUnavailableError);
+      expect(err).toBeInstanceOf(KSeFApiError);
+      expect((err as KSeFSessionUnavailableError).errorCode).toBe(21184);
+      expect((err as KSeFSessionUnavailableError).message).toBe('Sesja tymczasowo niedostępna.');
+      expect((err as KSeFSessionUnavailableError).errorResponse).toEqual(body);
+    });
+
+    it('prefers KSeFSessionUnavailableError over KSeFUnknownPublicKeyError when both codes are present', async () => {
+      const problem = vi.fn<TransportFn>().mockResolvedValue(mockResponse(400, {
+        title: 'Bad Request',
+        status: 400,
+        errors: [{ code: 21470 }, { code: 21184 }],
+      }));
+      const legacy = vi.fn<TransportFn>().mockResolvedValue(mockResponse(400, {
+        exception: { exceptionDetailList: [{ exceptionCode: 21470 }, { exceptionCode: 21184 }] },
+      }));
+
+      const fromProblem = await createClient(problem).execute(RestRequest.post('/test')).catch((e: unknown) => e);
+      const fromLegacy = await createClient(legacy).execute(RestRequest.post('/test')).catch((e: unknown) => e);
+
+      expect(fromProblem).toBeInstanceOf(KSeFSessionUnavailableError);
+      expect(fromLegacy).toBeInstanceOf(KSeFSessionUnavailableError);
+    });
+
+    it('rejects 400 Problem Details whose errors item has a non-string description', async () => {
+      const transport = vi.fn<TransportFn>().mockResolvedValue(mockResponse(400, {
+        title: 'Bad Request',
+        status: 400,
+        errors: [{ code: 21405, description: 42 }],
+      }));
+
+      const client = createClient(transport);
+      const err = await client.execute(RestRequest.get('/test')).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(KSeFApiError);
+      expect(err).not.toBeInstanceOf(KSeFBadRequestError);
+    });
+
+    it('rejects a code-only 400 Problem Details item whose code is not numeric', async () => {
+      const transport = vi.fn<TransportFn>().mockResolvedValue(mockResponse(400, {
+        title: 'Bad Request',
+        status: 400,
+        errors: [{ code: '21405' }],
       }));
 
       const client = createClient(transport);

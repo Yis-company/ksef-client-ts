@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { consola } from 'consola';
 import { permissionCommand } from '../../../../src/cli/commands/permission.js';
 import * as clientFactory from '../../../../src/cli/client-factory.js';
 import * as output from '../../../../src/cli/output.js';
 import { createMockClient, validSession } from './_helpers.js';
 
-vi.mock('consola', () => ({ consola: { level: 0 } }));
+vi.mock('consola', () => ({ consola: { level: 0, info: vi.fn() } }));
 
 vi.mock('../../../../src/cli/error-handler.js', () => ({
   withErrorHandler: vi.fn((fn) => fn()),
@@ -114,6 +115,22 @@ describe('permission', () => {
       );
     });
 
+    it('entity — passes CollectiveIdentifierManage through', async () => {
+      mockClient.permissions.grantEntityPermissions.mockResolvedValue({ referenceNumber: 'ref-2c' });
+      await runGrant({
+        type: 'entity', targetNip: '1234567890', permissions: 'InvoiceRead, CollectiveIdentifierManage',
+        fullName: 'Test Corp', canDelegate: true,
+      });
+      expect(mockClient.permissions.grantEntityPermissions).toHaveBeenCalledWith(
+        expect.objectContaining({
+          permissions: [
+            { type: 'InvoiceRead', canDelegate: true },
+            { type: 'CollectiveIdentifierManage', canDelegate: true },
+          ],
+        }),
+      );
+    });
+
     it('authorization — takes only first permission', async () => {
       mockClient.permissions.grantAuthorizationPermissions.mockResolvedValue({ referenceNumber: 'ref-3' });
       await runGrant({
@@ -191,6 +208,18 @@ describe('permission', () => {
       );
     });
 
+    it('indirect — passes CollectiveIdentifierManage through', async () => {
+      mockClient.permissions.grantIndirectPermissions.mockResolvedValue({ referenceNumber: 'ref-i1c' });
+      await runGrant({
+        type: 'indirect', identifier: '99999', identifierType: 'Pesel',
+        permissions: 'CollectiveIdentifierManage', firstName: 'Anna', lastName: 'Nowak',
+        targetNip: '5555555555',
+      });
+      expect(mockClient.permissions.grantIndirectPermissions).toHaveBeenCalledWith(
+        expect.objectContaining({ permissions: ['CollectiveIdentifierManage'] }),
+      );
+    });
+
     it('indirect — without targetNip sets targetIdentifier to undefined', async () => {
       mockClient.permissions.grantIndirectPermissions.mockResolvedValue({ referenceNumber: 'ref-i2' });
       await runGrant({
@@ -243,6 +272,19 @@ describe('permission', () => {
         expect.objectContaining({
           subjectIdentifier: { type: 'Fingerprint', value: 'fp-xyz' },
           permissions: ['InvoiceRead', 'InvoiceWrite'],
+        }),
+      );
+    });
+
+    it('eu-entity-representative — passes CollectiveIdentifierManage through', async () => {
+      mockClient.permissions.grantEuEntityRepresentativePermissions.mockResolvedValue({ referenceNumber: 'ref-eu-cim' });
+      await runGrant({
+        type: 'eu-entity-representative', identifier: 'fp-cim',
+        permissions: 'CollectiveIdentifierManage', fullName: 'Rep Corp', address: 'Paris, FR',
+      });
+      expect(mockClient.permissions.grantEuEntityRepresentativePermissions).toHaveBeenCalledWith(
+        expect.objectContaining({
+          permissions: ['CollectiveIdentifierManage'],
         }),
       );
     });
@@ -438,6 +480,59 @@ describe('permission', () => {
       mockClient.permissions.queryPersonalGrants.mockResolvedValue(data);
       await runSearch({ type: 'personal', json: true });
       expect(mockOutputResult).toHaveBeenCalledWith(data, { json: true });
+    });
+
+    it('personal — owner with empty permissions lists owner permissions without a warning', async () => {
+      mockClient.permissions.queryPersonalGrants.mockResolvedValue({
+        permissions: [],
+        ownerPermissions: ['CredentialsManage', 'InvoiceRead', 'InvoiceWrite'],
+        hasMore: false,
+      });
+      await runSearch({ type: 'personal' });
+      expect(vi.mocked(consola.info)).toHaveBeenCalledWith(
+        'Owner permissions: CredentialsManage, InvoiceRead, InvoiceWrite',
+      );
+      expect(vi.mocked(output.outputWarning)).not.toHaveBeenCalled();
+      expect(vi.mocked(output.outputTable)).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['empty array', { ownerPermissions: [] }],
+      ['null', { ownerPermissions: null }],
+      ['absent', {}],
+    ])('personal — warns when both lists are empty (ownerPermissions %s)', async (_label, extra) => {
+      mockClient.permissions.queryPersonalGrants.mockResolvedValue({ permissions: [], hasMore: false, ...extra });
+      await runSearch({ type: 'personal' });
+      expect(vi.mocked(output.outputWarning)).toHaveBeenCalledWith('No permissions found.');
+      expect(vi.mocked(consola.info)).not.toHaveBeenCalled();
+      expect(vi.mocked(output.outputTable)).not.toHaveBeenCalled();
+    });
+
+    it('personal — prints owner permissions and the table when both lists are non-empty', async () => {
+      mockClient.permissions.queryPersonalGrants.mockResolvedValue({
+        permissions: [{ id: 'p-1', permissionScope: 'InvoiceRead', startDate: '2025-01-01' }],
+        ownerPermissions: ['CredentialsManage'],
+        hasMore: false,
+      });
+      await runSearch({ type: 'personal' });
+      expect(vi.mocked(consola.info)).toHaveBeenCalledWith('Owner permissions: CredentialsManage');
+      expect(vi.mocked(output.outputTable)).toHaveBeenCalledWith(
+        [expect.objectContaining({ id: 'p-1', permission: 'InvoiceRead' })],
+        expect.any(Array),
+        { json: false },
+      );
+      expect(vi.mocked(output.outputWarning)).not.toHaveBeenCalled();
+    });
+
+    it('personal — --json output includes ownerPermissions', async () => {
+      const data = { permissions: [], ownerPermissions: ['InvoiceRead'], hasMore: false };
+      mockClient.permissions.queryPersonalGrants.mockResolvedValue(data);
+      await runSearch({ type: 'personal', json: true });
+      expect(vi.mocked(output.outputResult)).toHaveBeenCalledWith(
+        expect.objectContaining({ ownerPermissions: ['InvoiceRead'] }),
+        { json: true },
+      );
+      expect(vi.mocked(consola.info)).not.toHaveBeenCalled();
     });
 
     it('personal — passes page and pageSize', async () => {

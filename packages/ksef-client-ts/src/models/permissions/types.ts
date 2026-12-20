@@ -15,15 +15,22 @@ export type SubunitPermissionScope = 'CredentialsManage';
 
 export type EuEntityPermissionType =
   | 'InvoiceRead'
-  | 'InvoiceWrite';
+  | 'InvoiceWrite'
+  | 'CollectiveIdentifierManage';
 
+/**
+ * Permission an entity can be granted to handle invoices (`EntityPermissionType`),
+ * and the scope reported for it by the entity-grants query (`EntityPermissionItemScope`).
+ */
 export type EntityPermissionItemType =
   | 'InvoiceRead'
-  | 'InvoiceWrite';
+  | 'InvoiceWrite'
+  | 'CollectiveIdentifierManage';
 
 export type IndirectPermissionType =
   | 'InvoiceRead'
-  | 'InvoiceWrite';
+  | 'InvoiceWrite'
+  | 'CollectiveIdentifierManage';
 
 export type PersonalPermissionScopeType =
   | 'CredentialsManage'
@@ -40,7 +47,8 @@ export type EuEntityPermissionsQueryPermissionType =
   | 'VatUeManage'
   | 'InvoiceWrite'
   | 'InvoiceRead'
-  | 'Introspection';
+  | 'Introspection'
+  | 'CollectiveIdentifierManage';
 
 export type InvoicePermissionType =
   | 'SelfInvoicing'
@@ -605,6 +613,27 @@ export interface EntityPermissionItem {
 export interface PagedPermissionsResponse<T> {
   hasMore: boolean;
   permissions: T[];
+}
+
+/** Owner permission reported by the personal-grants query (`OwnerPermissionScope`, KSeF API v2.9.0). */
+export type OwnerPermissionScope =
+  | 'CredentialsManage'
+  | 'CredentialsRead'
+  | 'InvoiceWrite'
+  | 'InvoiceRead'
+  | 'Introspection'
+  | 'SubunitManage'
+  | 'EnforcementOperations'
+  | 'CollectiveIdentifierManage';
+
+/** Response of `POST /permissions/query/personal/grants` (`QueryPersonalPermissionsResponse`). */
+export interface QueryPersonalPermissionsResponse extends PagedPermissionsResponse<PersonalPermission> {
+  /**
+   * Owner permissions of the authenticated subject (KSeF API v2.9.0).
+   * An owner gets its rights here while `permissions` stays empty; a token session gets `[]`.
+   * Absent or `null` on servers older than 2.9.0.
+   */
+  ownerPermissions?: OwnerPermissionScope[] | null;
 }
 
 export interface PagedRolesResponse<T> {

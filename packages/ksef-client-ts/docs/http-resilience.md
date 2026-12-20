@@ -32,7 +32,8 @@ RestClient.sendRequest()
   │   │     └── AuthManager.onUnauthorized() ──► refresh token ──► retry once
   │   │
   │   ├── On retryable status (429, 5xx; POST: 429 only):
-  │   │     ├── Calculate delay (Retry-After or exponential backoff)
+  │   │     ├── Calculate delay (Retry-After on 429/503, else exponential backoff)
+  │   │     ├── Retry-After above maxRetryAfterMs → return response (no retry)
   │   │     ├── Sleep
   │   │     ├── Re-acquire rate limit token (429 only)
   │   │     └── Continue loop
@@ -45,10 +46,12 @@ RestClient.sendRequest()
   ▼
 RestClient.ensureSuccess()
   │
+  ├── 400 → KSeFSessionUnavailableError (21184) / KSeFUnknownPublicKeyError (21470) / KSeFBadRequestError
   ├── 429 → KSeFRateLimitError
   ├── 401 → KSeFUnauthorizedError
   ├── 403 → KSeFForbiddenError
-  └── other → KSeFApiError
+  ├── 410 → KSeFGoneError
+  └── other → KSeFBatchTimeoutError (21208) / KSeFApiError
 ```
 
 The order matters:
@@ -57,7 +60,7 @@ The order matters:
 2. **Circuit breaker check** runs before rate-limit acquire and before the retry loop, so an open circuit fails fast with `KSeFCircuitOpenError` without stalling on the global token queue or consuming a token a healthy caller could have used. The retry loop re-checks the breaker at the start of each attempt so a mid-loop open (from another concurrent request) short-circuits remaining attempts. After the loop finishes, the breaker records a success or failure based on the final outcome. 429 and 401 responses never count as failures.
 3. **Rate limit acquire** runs once, after the breaker check and before the retry loop, so retries don't consume additional rate limit tokens (except on 429, where a re-acquire is needed because the server rejected the request).
 4. **Auth refresh** runs inside the retry loop but only on the first attempt and only for 401 responses. If refresh succeeds, the request is retried once with the new token. If it fails, the 401 propagates.
-5. **Error dispatch** happens after the retry loop is exhausted. The body is read once and parsed per status code in a fixed priority: 429 > 401 > 403 > generic.
+5. **Error dispatch** happens after the retry loop is exhausted. The body is read once and parsed per status code in a fixed priority: 400 > 429 > 401 > 403 > 410 > generic.
 
 ---
 
@@ -78,7 +81,7 @@ All source files are in `src/http/`:
 | `route-builder.ts` | Prepends API version prefix (`/v2/`) to endpoint paths. |
 | `routes.ts` | All KSeF API endpoint paths as `const` object. |
 | `transport.ts` | `TransportFn` type alias + `defaultTransport` (native `fetch`). |
-| `ksef-feature.ts` | `X-KSeF-Feature` header constants (`UpoVersion`, `ENFORCE_XADES_COMPLIANCE`). |
+| `ksef-feature.ts` | `X-KSeF-Feature` header constants (`UpoVersion`, `KSeFFeature`, `ENFORCE_XADES_COMPLIANCE`). |
 | `index.ts` | Barrel re-exports. |
 
 ---
@@ -149,6 +152,7 @@ interface RetryPolicy {
   maxDelayMs: number;           // default: 30000
   retryableStatusCodes: number[]; // default: [429, 500, 502, 503, 504]
   retryNetworkErrors: boolean;  // default: true
+  maxRetryAfterMs?: number;     // default: 120000
 }
 ```
 
@@ -169,16 +173,18 @@ The jitter is uniform random `[0, baseDelayMs)` added to the exponential value. 
 
 ### Retry-After header
 
-For 429 responses, the server may include a `Retry-After` header. If present, it overrides the calculated backoff:
+For 429 and 503 responses, the server may include a `Retry-After` header. If present, it overrides the calculated backoff and is not capped by `maxDelayMs`:
 
 ```typescript
-// src/http/retry-policy.ts, lines 25-39
+// src/http/retry-policy.ts
 function parseRetryAfter(header: string | null): number | null {
-  // Try as integer seconds: "120" → 120000ms
-  // Try as HTTP-date: "Thu, 28 Mar 2026 12:00:00 GMT" → diff from now
-  // Returns null if unparseable
+  // Try as seconds: "120" → 120000ms; negative → 0
+  // Try as HTTP-date: "Thu, 28 Mar 2026 12:00:00 GMT" → diff from now, past → 0
+  // Returns null if absent, unparseable or non-finite ("Infinity") → backoff
 }
 ```
+
+`maxRetryAfterMs` (default 120 000 ms) bounds how long the client will wait. When `Retry-After` asks for more, the client neither sleeps nor retries: the response becomes final, so a 429 is thrown as `KSeFRateLimitError` with the server's value (`retryAfterSeconds`) and a 503 as `KSeFApiError`. The circuit breaker records that response like any other final one. Raising it (even to `Infinity`) lifts the cap only up to 2 147 483 647 ms (~24.8 days), the longest delay a timer can hold: anything longer would overflow `setTimeout` into an immediate retry, so it is always treated as exceeding the cap.
 
 ### Retryable errors
 
@@ -197,6 +203,8 @@ function parseRetryAfter(header: string | null): number | null {
 ### POST after a 5xx or a network error
 
 POST requests are retried on a `429` response, because the server rejected them without acting on them. They are not retried on `5xx`, because the server may already have processed a request that ends in `500`, `502`, `503` or `504`. After a thrown network error or timeout they are retried only when the connection was never established (`ECONNREFUSED`, `UND_ERR_CONNECT_TIMEOUT`). After `ECONNRESET`, `ETIMEDOUT` or `AbortError` the server may already have processed the request, so a retry could repeat its effect (open a second session, generate a second token, or get a duplicate-invoice error for an invoice that was accepted). Those errors are thrown to the caller instead. GET, PUT and DELETE are retried on every listed network error.
+
+The exception is a POST that only reads data and uses POST because it carries a filter body: invoice metadata queries, permission and certificate queries, collective-identifier queries, the auth challenge and access-token refresh. These are marked with `RestRequest.retrySafe()` and are retried like a GET.
 
 ---
 
@@ -552,12 +560,18 @@ Regular API requests to the KSeF base URL are not validated against the presigne
 
 ## Error Dispatch
 
-**File:** `src/http/rest-client.ts`, `ensureSuccess()` method (lines 182-215)
+**File:** `src/http/rest-client.ts`, `ensureSuccess()` method
 
 After the retry loop is exhausted and a non-2xx response remains, `ensureSuccess()` reads the body text **once** and attempts to parse it as JSON per status code:
 
 ```text
 Response not OK?
+  │
+  ├── 400 → parse as BadRequestProblemDetails (or legacy ApiErrorResponse)
+  │         → KSeF code 21184 → throw KSeFSessionUnavailableError
+  │         → KSeF code 21470 → throw KSeFUnknownPublicKeyError
+  │         → Problem Details body → throw KSeFBadRequestError
+  │         (see Error Handling for the full 400 branch)
   │
   ├── 429 → parse as TooManyRequestsResponse → throw KSeFRateLimitError
   │         (includes Retry-After header parsing)
@@ -568,11 +582,15 @@ Response not OK?
   ├── 403 → parse as ForbiddenProblemDetails → throw KSeFForbiddenError
   │         (only if body has .reasonCode field — RFC 7807 format)
   │
-  └── any → parse as ApiErrorResponse → throw KSeFApiError
+  ├── 410 → parse as GoneProblemDetails → throw KSeFGoneError
+  │
+  └── any → parse as ApiErrorResponse
+            → KSeF exceptionCode 21208 → throw KSeFBatchTimeoutError
+            → otherwise throw KSeFApiError
             (generic fallback for all other status codes)
 ```
 
-The dispatch order (429 > 401 > 403 > generic) is intentional. A 429 that also has `detail` in the body should be treated as rate limiting, not as unauthorized. Each check is exclusive — once a specific error type is thrown, no further checks run.
+The dispatch order (400 > 429 > 401 > 403 > 410 > generic) is intentional. A 429 that also has `detail` in the body should be treated as rate limiting, not as unauthorized. Each check is exclusive — once a specific error type is thrown, no further checks run.
 
 ---
 
@@ -588,6 +606,40 @@ After a successful response, `RestClient` reads the header and:
 - logs it at `warn` level when no callback is configured.
 
 The raw value is passed through unparsed (format `[code]: message | [code]: message`). On the KSeF TEST environment a warning can be forced with the `X-Test-System-Warning` request header.
+
+---
+
+## Deprecation notices
+
+**Config:** `onDeprecation?: (notice: DeprecationNotice) => void` on `KSeFClientOptions`
+
+KSeF API 2.10.0 sends two headers on operations it has scheduled to switch off. They appear on `2xx`, `400`, `410` and `429` responses:
+
+| Header | Example | Meaning |
+| --- | --- | --- |
+| `Deprecation` | `@1735689600` | When the operation was deprecated, as `@` plus Unix seconds (RFC 9745) |
+| `Sunset` | `Thu, 30 Sep 2027 00:00:00 GMT` | When the operation will answer `410 Gone` (RFC 8594) |
+
+`RestClient` reads the headers on every response that carries either of them, including a response it will retry and including a response that is about to be thrown as an error. The read happens before `ensureSuccess()`, so the callback sees a `400`, `410` or `429` and the error is still thrown afterwards.
+
+- With `onDeprecation`, the callback receives a `DeprecationNotice`: HTTP method, route path (the value passed to `RestRequest`, such as `tokens`), `deprecatedSince` and `sunset` when the values parse, and `rawDeprecation` / `rawSunset` always when that header was present.
+- A value that does not parse (`Deprecation` other than `@<seconds>`, or a `Sunset` value the runtime cannot read as an HTTP-date) leaves the `Date` undefined and keeps the raw string.
+- A callback that throws is logged at warn level and ignored. It cannot change the result of the request.
+- With no callback, the same notice is logged at **debug** level. Login still calls a deprecated authentication-status operation, so warn would fire on every sign-in.
+
+There is no de-duplication. One logical call can notify more than once (a retried `429`, then the final response), and every later call notifies again. The application decides which notices to keep.
+
+On TEST, the deprecated authentication-status call also sends `X-System-Warning` (code `dep-001`, naming the `rev2` replacement and the switch-off date). That header is unchanged: it still goes through `onSystemWarning` and is logged at warn level when that callback is omitted. `Deprecation` and `Sunset` are a separate channel.
+
+```ts
+const client = new KSeFClient({
+  onDeprecation(notice) {
+    console.warn(notice.method, notice.path, notice.sunset ?? notice.rawSunset);
+  },
+});
+```
+
+After the `Sunset` instant the operation answers `410 Gone`. That error is still `KSeFGoneError`; the notice is how you tell a switched-off operation from a status record that aged out of retention. See [Error Handling](./error-handling.md#410-after-sunset).
 
 ---
 
