@@ -52,6 +52,7 @@
     "test": "vitest run tests/unit",
     "test:package": "vitest run tests/package",
     "test:e2e": "vitest run --config vitest.e2e.config.ts --reporter=verbose",
+    "test:e2e:offline": "vitest run --config vitest.e2e.config.ts tests/e2e/31-invoice-build-cli-smoke.test.ts tests/e2e/35-invoice-pdf-cli.test.ts tests/e2e/36-invoice-pdf-library.test.ts",
     "test:e2e:watch": "vitest --config vitest.e2e.config.ts --reporter=verbose",
     "test:watch": "vitest",
     "lint": "tsc --noEmit",
