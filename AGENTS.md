@@ -28,7 +28,9 @@ Run a single test file: `bun run --cwd packages/ksef-client-ts vitest run tests/
 
 Tests live in `packages/ksef-client-ts/tests/**/*.test.ts` (vitest, globals enabled). Unit tests in `tests/unit/`, E2E tests in `tests/e2e/` (relative to the package).
 
-E2E specs drive the **live KSeF TEST API** (`environment: 'TEST'`) — never DEMO or PROD. No secrets are needed: each spec logs in with a self-signed company-seal certificate for a random NIP (`authenticateWithCert` in `tests/e2e/helpers/auth.ts`), and the token specs mint their own token after that. The PDF specs (35, 36) are the exception: no network at all, they render locally into `.pdf-preview/` (override with `KSEF_PDF_OUT`) and need `bun run build` first; `--env test` there only picks the host printed in the QR link, so keep it on TEST like everything else.
+Live E2E specs use the **KSeF TEST API** (`environment: 'TEST'`) — never DEMO or PROD. They authenticate with a self-signed company-seal certificate for a random NIP (`authenticateWithCert` in `tests/e2e/helpers/auth.ts`). Token specs mint their own token. No secrets are needed.
+
+For offline-only verification, run `bun run build`, `bun run test`, `bun run test:package`, then `bun run --cwd packages/ksef-client-ts test:e2e:offline`. The last command runs the invoice build CLI smoke test and both PDF specs locally. The PDF specs render into `.pdf-preview/` (override with `KSEF_PDF_OUT`). Keep `--env test` for the host printed in the QR link.
 
 **Package manager is bun** (`bun.lock`, CI pins bun 1.4.4). Do not use npm or yarn to install. `bunfig.toml` sets `linker = "hoisted"` (flat `node_modules`, like the previous Yarn `nodeLinker: node-modules`). Build, tests and the CLI still run on **Node.js**: `bun run <script>` executes tools such as vitest and tsup through their `#!/usr/bin/env node` shebangs, so never add `--bun` to those scripts. Publishing stays `npm publish`.
 
@@ -192,6 +194,7 @@ Feature descriptions live in two places that must be kept in sync: the root `REA
 - When writing CHANGELOG entries, describe the feature's purpose and user-facing impact, NOT implementation details. Keep entries concise — one sentence per bullet, no method names, class names, parameter names, option names, header names, CLI flags, internal field names, or error class identifiers. If an API version reference is useful (e.g. "KSeF API v2.2.0"), keep it in parentheses at the end.
 - Always run the full test suite (unit + e2e) before committing. Ensure all tests pass before creating commits.
 - When debugging issues, investigate root causes before suggesting surface-level fixes. Don't suggest simple retries or config changes without first checking if the value is hardcoded or the real problem is deeper.
+- Before creating or merging a PR, verify that the target owner and repository match `origin`. If the tool hides the target, use one that accepts the full repository name. Before merging, confirm the head commit matches the reviewed commit.
 - Always merge PRs with `--squash`. Merge commits are disabled on this repository.
 - When squash-merging, edit the combined commit message to remove duplicate `Co-Authored-By` lines from individual commits — keep only a single `Co-Authored-By` at the very end.
 - Name version branches with `version/` prefix (e.g. `version/v0.6.1`) to avoid conflicts with release tags.

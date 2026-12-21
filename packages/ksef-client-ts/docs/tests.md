@@ -11,6 +11,8 @@ All tests use **vitest** and live in the `tests/` directory:
 
 ## Running
 
+On VM101, before building `libxmljs2` from source, check that `make` and a C++ compiler are on the build shell’s `PATH`. If either is missing, use the installed Nix toolchain in that shell.
+
 ```bash
 bun run test             # Unit tests (tests/unit)
 bun run test:watch       # Unit tests in watch mode
