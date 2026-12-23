@@ -227,9 +227,9 @@ describe('invoice pdf — CLI wiring', () => {
 
   it('surfaces the friendly pdfmake-missing error from the module', async () => {
     mockedPdf.renderInvoicePdf.mockRejectedValue(
-      new Error('PDF rendering requires the optional peer dependency "pdfmake". Install it with: npm i "pdfmake@^0.2.20"'),
+      new Error('PDF rendering requires the optional peer dependency "pdfmake". Install it with: npm i "pdfmake@^0.3.16"'),
     );
-    await expect(runPdf({ file: 'invoice.xml' })).rejects.toThrow(/npm i "pdfmake\^?0?\.?2?\.?20?"|pdfmake@\^0\.2\.20/);
+    await expect(runPdf({ file: 'invoice.xml' })).rejects.toThrow(/npm i "pdfmake@\^0\.3\.16"/);
   });
 
   it('emits JSON output when --json is set', async () => {

@@ -24,10 +24,12 @@ export default defineConfig({
         "src/errors/assert-never.ts",
         "src/errors/error-codes.ts",
       ],
+      // Calibrated to Vitest 4+, which counts branches from the source syntax
+      // and reports lower figures than Vitest 3 did for the same tests.
       thresholds: {
-        lines: 97.5,
-        statements: 97.5,
-        branches: 93,
+        lines: 97,
+        statements: 96.5,
+        branches: 89,
         functions: 94,
       },
       reporter: ["text", "json-summary"],

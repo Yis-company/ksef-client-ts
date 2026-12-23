@@ -33,14 +33,14 @@ Supported documents:
 PDF rendering uses [`pdfmake`](https://www.npmjs.com/package/pdfmake) as an **optional peer dependency**. It is never installed automatically, so the core `ksef-client-ts` install stays dependency-free. To enable PDF output, install it explicitly:
 
 ```bash
-npm i "pdfmake@^0.2.20"
+npm i "pdfmake@^0.3.16"
 ```
 
-Pin the `^0.2.20` range. **pdfmake 0.3.x is not supported** (its import and font-storage shape differ). Importing `ksef-client-ts/pdf` without `pdfmake` present still succeeds — only calling a render function throws a friendly, actionable install error:
+Pin the `^0.3.16` range. **pdfmake 0.2.x is no longer supported** (its API differs). Importing `ksef-client-ts/pdf` without `pdfmake` present still succeeds — only calling a render function throws a friendly, actionable install error:
 
 ```text
-PDF rendering requires the optional peer dependency "pdfmake" (^0.2.20),
-which is not installed. Install it with: npm i "pdfmake@^0.2.20"
+PDF rendering requires the optional peer dependency "pdfmake" (^0.3.16),
+which is not installed. Install it with: npm i "pdfmake@^0.3.16"
 ```
 
 ---

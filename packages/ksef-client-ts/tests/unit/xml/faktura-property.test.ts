@@ -11,7 +11,7 @@
  * where the native `libxmljs2` build fails.
  */
 import { describe, it, expect } from 'vitest';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 import { serializeInvoiceXml } from '../../../src/xml/index.js';
 import type { FakturaInput, XmlObject } from '../../../src/xml/types.js';

@@ -1,4 +1,6 @@
 import * as crypto from 'node:crypto';
+// @peculiar/x509 resolves its providers through tsyringe, which needs this first.
+import 'reflect-metadata';
 import * as x509 from '@peculiar/x509';
 import type { SelfSignedCertificateResult, CryptoEncryptionMethod } from '../models/crypto/types.js';
 
@@ -50,21 +52,21 @@ async function generateSelfSigned(
   method: CryptoEncryptionMethod,
 ): Promise<SelfSignedCertificateResult> {
   // Set WebCrypto provider
-  x509.cryptoProvider.set(crypto.webcrypto as unknown as Crypto);
+  x509.cryptoProvider.set(crypto.webcrypto as unknown as crypto.webcrypto.Crypto);
 
-  let algorithm: Algorithm;
-  let signingAlgorithm: Algorithm;
+  let algorithm: crypto.webcrypto.Algorithm;
+  let signingAlgorithm: crypto.webcrypto.Algorithm;
 
   if (method === 'ECDSA') {
-    algorithm = { name: 'ECDSA', namedCurve: 'P-256' } as EcKeyGenParams;
-    signingAlgorithm = { name: 'ECDSA', hash: 'SHA-256' } as EcdsaParams;
+    algorithm = { name: 'ECDSA', namedCurve: 'P-256' } as crypto.webcrypto.EcKeyGenParams;
+    signingAlgorithm = { name: 'ECDSA', hash: 'SHA-256' } as crypto.webcrypto.EcdsaParams;
   } else {
     algorithm = {
       name: 'RSASSA-PKCS1-v1_5',
       hash: 'SHA-256',
       publicExponent: new Uint8Array([1, 0, 1]),
       modulusLength: 2048,
-    } as RsaHashedKeyGenParams;
+    } as crypto.webcrypto.RsaHashedKeyGenParams;
     signingAlgorithm = algorithm;
   }
 

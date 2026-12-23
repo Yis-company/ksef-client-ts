@@ -597,7 +597,7 @@ const HEX_COLOUR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
 /**
  * The formats pdfmake's `image` node can actually draw. GIF, WebP and SVG were
- * accepted here once, but pdfmake 0.2.x rejects every one of them with
+ * accepted here once, but pdfmake rejects every one of them with
  * "Unknown image format" partway through rendering — so the PDF never
  * materialized. Better to refuse the file at the flag than to fail at render.
  */

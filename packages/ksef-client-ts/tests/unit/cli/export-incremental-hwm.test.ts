@@ -47,10 +47,12 @@ const mockDoExport = vi.mocked(doExport);
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(clientFactory.requireSession).mockResolvedValue({ client: {} as never, session: {} as never });
-  vi.mocked(hwmStorage.FileHwmStore).mockImplementation(() => ({
-    load: vi.fn().mockResolvedValue({ Subject2: '2026-04-10T12:00:00Z' }),
-    save: vi.fn().mockResolvedValue(undefined),
-  }) as never);
+  vi.mocked(hwmStorage.FileHwmStore).mockImplementation(function () {
+    return {
+      load: vi.fn().mockResolvedValue({ Subject2: '2026-04-10T12:00:00Z' }),
+      save: vi.fn().mockResolvedValue(undefined),
+    } as never;
+  });
   mockDoExport.mockResolvedValue({
     referenceNumber: 'ref-1',
     encData: {} as never,

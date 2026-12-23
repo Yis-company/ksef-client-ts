@@ -1,4 +1,5 @@
 import * as crypto from 'node:crypto';
+import 'reflect-metadata';
 import * as x509 from '@peculiar/x509';
 import type { CertificateFetcher } from '../../../src/crypto/certificate-fetcher.js';
 import type { PublicKeyCertificate } from '../../../src/models/crypto/types.js';

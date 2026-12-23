@@ -73,7 +73,7 @@ const mockStorageMethods = {
 };
 
 vi.mock('../../../../src/offline/file-storage.js', () => ({
-  FileOfflineInvoiceStorage: vi.fn().mockImplementation(() => mockStorageMethods),
+  FileOfflineInvoiceStorage: vi.fn().mockImplementation(function () { return mockStorageMethods; }),
 }));
 
 const mockWorkflow = {

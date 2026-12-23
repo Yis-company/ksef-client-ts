@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed (breaking)
+
+- **Node.js 22.24.0+, 24.24.0+ or 26.15.0+ now required** — the minimum for each supported line moves to its December 2026 security release.
+- **PDF rendering needs the newer PDF library** — applications that render PDFs must upgrade their optional PDF dependency to the 0.3 line.
+
+### Changed
+
+- **All dependencies updated to their latest releases** — including new major versions of the certificate and XML parsing libraries.
+
 ## [0.17.0] - 2026-11-21
 
 ### Added
