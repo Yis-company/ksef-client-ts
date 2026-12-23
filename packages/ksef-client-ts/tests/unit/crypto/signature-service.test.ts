@@ -185,6 +185,12 @@ describe('SignatureService', () => {
   // -------------------------------------------------------------------
   // sign() error cases
   // -------------------------------------------------------------------
+  describe('sign() with a byte-order mark', () => {
+    it('signs a document that starts with a BOM', () => {
+      expect(SignatureService.sign('\uFEFF' + TEST_XML, rsaCertPem, rsaKeyPem)).toContain('SignatureValue');
+    });
+  });
+
   describe('sign() error cases', () => {
     it('throws when xml is empty', () => {
       expect(() => SignatureService.sign('', rsaCertPem, rsaKeyPem)).toThrow(

@@ -370,7 +370,7 @@ Workflows accept a `KSeFClient` instance and options, returning typed results. T
 - **TypeScript 5.x** strict mode
 - **tsup** produces dual ESM + CJS + DTS output
 - **Imports use `.js` extensions** (ESM resolution convention, even in `.ts` source)
-- **Node.js 22.23.4+, 24.22.1+ or 26.12.1+** required (patched for CVE-2026-111497; native `fetch`, `crypto.webcrypto`)
+- **Node.js 22.24.0+, 24.24.0+ or 26.15.0+** required (December 2026 security releases; native `fetch`, `crypto.webcrypto`)
 - **bun** as package manager (`bun.lock`, hoisted `node_modules`); Node.js runs the build, tests and CLI
 
 ---

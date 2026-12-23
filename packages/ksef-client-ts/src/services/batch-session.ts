@@ -94,7 +94,7 @@ export class BatchSessionService {
         headers,
         body: part.dataStream,
         signal,
-        // @ts-expect-error -- Node undici supports duplex for streaming body
+        // Required by Node for a streaming body.
         duplex: 'half',
       });
       if (!resp.ok) {

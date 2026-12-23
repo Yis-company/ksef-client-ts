@@ -6,7 +6,8 @@
  * attributes → @-prefixed keys, namespace prefixes stripped).
  */
 
-import { DOMParser } from '@xmldom/xmldom';
+import { DOMParser, type Element } from '@xmldom/xmldom';
+import { stripBom } from '../xml/xml-engine.js';
 
 /** Result of XML-to-object conversion. */
 export interface XmlConversionResult {
@@ -33,13 +34,18 @@ export interface XmlConversionResult {
 export function xmlToObject(xml: string): XmlConversionResult {
   const errors: string[] = [];
 
-  const doc = new DOMParser({
-    errorHandler: {
-      warning: (_msg: string) => { /* ignore warnings */ },
-      error: (msg: string) => errors.push(msg),
-      fatalError: (msg: string) => errors.push(msg),
+  const parser = new DOMParser({
+    onError: (level, message) => {
+      if (level !== 'warning') errors.push(message);
     },
-  }).parseFromString(xml, 'text/xml');
+  });
+  let doc;
+  try {
+    doc = parser.parseFromString(stripBom(xml), 'text/xml');
+  } catch (err) {
+    // A fatal error is reported to `onError` and then thrown.
+    if (errors.length === 0) errors.push(err instanceof Error ? err.message : String(err));
+  }
 
   if (errors.length > 0 || !doc || !doc.documentElement) {
     return { object: null, rootElement: null, namespace: null, errors };

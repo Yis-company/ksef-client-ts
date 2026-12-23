@@ -1,6 +1,7 @@
 import * as crypto from 'node:crypto';
 import { ExclusiveCanonicalization } from 'xml-crypto';
-import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
+import { DOMParser, XMLSerializer, type Document, type Element } from '@xmldom/xmldom';
+import { stripBom } from '../xml/xml-engine.js';
 import { KSeFError } from '../errors/ksef-error.js';
 
 // ---------------------------------------------------------------------------
@@ -100,7 +101,7 @@ export class SignatureService {
 
     // -- Parse the input XML document ----------------------------------------
     const parser = new DOMParser();
-    const doc = parser.parseFromString(xml, 'text/xml');
+    const doc = parser.parseFromString(stripBom(xml), 'text/xml');
     const root = doc.documentElement;
     if (!root) {
       throw new Error('XML document has no root element');

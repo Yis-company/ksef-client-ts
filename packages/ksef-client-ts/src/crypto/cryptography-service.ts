@@ -1,4 +1,6 @@
 import * as crypto from 'node:crypto';
+// @peculiar/x509 resolves its providers through tsyringe, which needs this first.
+import 'reflect-metadata';
 import * as x509 from '@peculiar/x509';
 import type { CertificateFetcher } from './certificate-fetcher.js';
 import type { EncryptionData, CsrResult, X500NameFields } from '../models/crypto/types.js';

@@ -11,29 +11,29 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  */
 const captured: Array<Record<string, unknown>> = [];
 
-vi.mock('pdfmake/build/pdfmake.js', () => ({
+vi.mock('pdfmake/js/base.js', () => ({
   default: {
-    createPdf(docDefinition: Record<string, unknown>) {
-      captured.push(docDefinition);
-      return {
-        getStream() {
-          const handlers: Record<string, (arg?: never) => void> = {};
-          return {
-            on(event: string, cb: (arg?: never) => void) {
-              handlers[event] = cb;
-            },
-            end() {
-              (handlers.data as unknown as (c: Uint8Array) => void)?.(Uint8Array.from([37, 80]));
-              handlers.end?.();
-            },
-          };
-        },
-      };
+    default: class {
+      setFonts() {}
+      setUrlAccessPolicy() {}
+      async createPdf(docDefinition: Record<string, unknown>) {
+        captured.push(docDefinition);
+        const handlers: Record<string, (arg?: never) => void> = {};
+        return {
+          on(event: string, cb: (arg?: never) => void) {
+            handlers[event] = cb;
+          },
+          end() {
+            (handlers.data as unknown as (c: Uint8Array) => void)?.(Uint8Array.from([37, 80]));
+            handlers.end?.();
+          },
+        };
+      }
     },
   },
 }));
 
-vi.mock('pdfmake/build/vfs_fonts.js', () => ({ default: { 'Roboto-Regular.ttf': '' } }));
+vi.mock('pdfmake/build/vfs_fonts.js', () => ({ default: {} }));
 
 const { renderInvoicePdf } = await import('../../../src/pdf/index.js');
 

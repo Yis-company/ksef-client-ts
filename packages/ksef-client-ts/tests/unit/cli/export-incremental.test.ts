@@ -63,7 +63,7 @@ function baseResult() {
 beforeEach(() => {
   vi.clearAllMocks();
   mockRequireSession.mockResolvedValue({ client: {} as never, session: {} as never });
-  mockFileHwmStore.mockImplementation(() => ({}) as never);
+  mockFileHwmStore.mockImplementation(function () { return {} as never; });
 });
 
 describe('export-incremental command', () => {
