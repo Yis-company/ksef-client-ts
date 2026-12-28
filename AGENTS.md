@@ -197,7 +197,6 @@ Feature descriptions live in two places that must be kept in sync: the root `REA
 - Always run the full test suite (unit + e2e) before committing. Ensure all tests pass before creating commits.
 - When debugging issues, investigate root causes before suggesting surface-level fixes. Don't suggest simple retries or config changes without first checking if the value is hardcoded or the real problem is deeper.
 - Before creating or merging a PR, verify that the target owner and repository match `origin`. If the tool hides the target, use one that accepts the full repository name. Before merging, confirm the head commit matches the reviewed commit.
-- Always merge PRs with `--squash`. Merge commits are disabled on this repository. Exception: never squash an upstream sync. Open a PR from a branch that merges `upstream/main`, wait for `E2E Tests`, then fast-forward with `git push origin <branch>:main`.
-- When squash-merging, edit the combined commit message to remove duplicate `Co-Authored-By` lines from individual commits — keep only a single `Co-Authored-By` at the very end.
+- Merge PRs with a merge commit or a rebase. Squash merging is disabled on this repository. Merge upstream syncs with a merge commit, never a rebase. Agents must never bypass the required `E2E Tests` check.
 - Name version branches with `version/` prefix (e.g. `version/v0.6.1`) to avoid conflicts with release tags.
 - When writing documentation (README, docs/**, plans/**, CHANGELOG, etc.), always tag fenced code blocks containing ASCII tables, tree diagrams, or other non-code content with ` ```text ` instead of a bare ` ``` `. Reserve language-less fences only for genuinely untyped snippets.
