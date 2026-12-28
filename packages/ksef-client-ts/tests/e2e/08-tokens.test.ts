@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { authenticateWithCert } from './helpers/auth.js';
+import { pollUntil } from './helpers/polling.js';
 
 describe('08 - Token Lifecycle', { timeout: 120_000 }, () => {
   it('should generate, query, get, and revoke a token', async () => {
@@ -20,8 +21,13 @@ describe('08 - Token Lifecycle', { timeout: 120_000 }, () => {
     const found = queryResp.tokens.find((t) => t.description === description);
     expect(found).toBeDefined();
 
-    // Step 3: Get token by reference
-    const tokenStatus = await client.tokens.getToken(genResp.referenceNumber);
+    // Step 3: Get token by reference. A new token starts out Pending, and KSeF
+    // refuses to revoke it (26004) until it is Active.
+    const tokenStatus = await pollUntil(
+      () => client.tokens.getToken(genResp.referenceNumber),
+      (token) => token.status === 'Active',
+      { intervalMs: 1000, maxAttempts: 20, description: 'token activation' },
+    );
     expect(tokenStatus.description).toBe(description);
     expect(tokenStatus.requestedPermissions).toContain('InvoiceRead');
 
